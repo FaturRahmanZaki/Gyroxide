@@ -1,16 +1,22 @@
 use anyhow::Result;
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
-use tokio::{fs, sync::RwLock};
+use tokio::{
+    fs,
+    sync::{RwLock, Semaphore},
+};
 use tracing::{error, info, warn};
 use url::Url;
 
 use crate::config::Config;
+
+const MAX_CONCURRENT_HEALTH_CHECKS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProxyType {
@@ -28,6 +34,8 @@ pub struct ProxyEntry {
     pub password: Option<String>,
     pub is_alive: bool,
     pub fail_count: u32,
+    pub health_fail_streak: u32,
+    pub next_health_check: Option<Instant>,
 }
 
 impl ProxyEntry {
@@ -92,6 +100,8 @@ impl ProxyEntry {
             password,
             is_alive: true,
             fail_count: 0,
+            health_fail_streak: 0,
+            next_health_check: None,
         })
     }
 }
@@ -99,6 +109,7 @@ impl ProxyEntry {
 pub struct ProxyManager {
     proxies: Arc<RwLock<Vec<ProxyEntry>>>,
     index: Arc<AtomicUsize>,
+    health_clients: Arc<RwLock<HashMap<String, reqwest::Client>>>,
     pub config: Arc<Config>,
 }
 
@@ -110,6 +121,7 @@ impl ProxyManager {
         Ok(Self {
             proxies: Arc::new(RwLock::new(proxies)),
             index: Arc::new(AtomicUsize::new(0)),
+            health_clients: Arc::new(RwLock::new(HashMap::new())),
             config,
         })
     }
@@ -130,8 +142,8 @@ impl ProxyManager {
             }
         }
 
-        warn!("All proxies are dead! Falling back to first proxy");
-        Some(proxies[0].clone())
+        warn!("All proxies are dead! Falling back to round-robin proxy");
+        Some(proxies[start % total].clone())
     }
 
     pub async fn mark_dead(&self, proxy_url: &str) {
@@ -149,6 +161,8 @@ impl ProxyManager {
     pub async fn mark_alive(&self, proxy_url: &str) {
         let mut proxies = self.proxies.write().await;
         if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+            p.health_fail_streak = 0;
+            p.next_health_check = None;
             if !p.is_alive {
                 p.is_alive = true;
                 p.fail_count = 0;
@@ -157,11 +171,15 @@ impl ProxyManager {
         }
     }
 
-    /// Marks a proxy dead immediately, bypassing `max_failures`.
-    /// Used when a full health check fails — that is definitive, unlike a single request error.
+    /// Marks a proxy dead immediately, bypassing `max_failures`, and applies
+    /// exponential backoff for subsequent health checks.
     pub async fn mark_dead_now(&self, proxy_url: &str) {
+        let base_interval = Duration::from_secs(self.config.health_check_interval_secs);
         let mut proxies = self.proxies.write().await;
         if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+            p.health_fail_streak = p.health_fail_streak.saturating_add(1);
+            let multiplier = 2u32.pow((p.health_fail_streak - 1).min(3));
+            p.next_health_check = Some(Instant::now() + base_interval * multiplier);
             if p.is_alive {
                 p.is_alive = false;
                 warn!("Proxy DEAD [{}] (failed health check)", proxy_url);
@@ -293,20 +311,48 @@ impl ProxyManager {
 
     pub async fn start_health_check(self: Arc<Self>) {
         let interval = Duration::from_secs(self.config.health_check_interval_secs);
+        self.clone().run_health_check().await;
         loop {
             tokio::time::sleep(interval).await;
             self.clone().run_health_check().await;
         }
     }
 
+    async fn get_or_build_health_client(&self, proxy_url: &str, timeout: Duration) -> Option<reqwest::Client> {
+        {
+            let clients = self.health_clients.read().await;
+            if let Some(client) = clients.get(proxy_url) {
+                return Some(client.clone());
+            }
+        }
+
+        let proxy = reqwest::Proxy::all(proxy_url).ok()?;
+        let client = reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(timeout)
+            .build()
+            .ok()?;
+
+        let mut clients = self.health_clients.write().await;
+        clients.insert(proxy_url.to_string(), client.clone());
+        Some(client)
+    }
+
     async fn run_health_check(self: Arc<Self>) {
-        let entries = self.get_proxy_entries().await;
+        let now = Instant::now();
+        let entries: Vec<ProxyEntry> = self
+            .get_proxy_entries()
+            .await
+            .into_iter()
+            .filter(|p| p.next_health_check.map_or(true, |t| now >= t))
+            .collect();
         if entries.is_empty() {
             return;
         }
 
         let timeout = Duration::from_secs(self.config.request_timeout_secs);
         let health_url = self.config.health_check_url.clone();
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS));
 
         info!(
             "Health check: testing {} proxy/proxies via {}",
@@ -316,7 +362,13 @@ impl ProxyManager {
 
         let mut set = tokio::task::JoinSet::new();
         for proxy in entries {
-            set.spawn(check_proxy_health(proxy, health_url.clone(), timeout));
+            let client = self.get_or_build_health_client(&proxy.url, timeout).await;
+            let sem = semaphore.clone();
+            let url = health_url.clone();
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await.ok();
+                check_proxy_health(proxy, client, url).await
+            });
         }
 
         while let Some(joined) = set.join_next().await {
@@ -337,16 +389,17 @@ impl ProxyManager {
 /// Fetches the configured health check URL through the given proxy.
 /// A proxy is considered alive only if the full request round-trip succeeds,
 /// not merely because its TCP port is open.
-async fn check_proxy_health(proxy: ProxyEntry, health_url: String, timeout: Duration) -> (ProxyEntry, bool) {
-    let alive = match reqwest::Proxy::all(&proxy.url) {
-        Ok(p) => match reqwest::Client::builder().proxy(p).timeout(timeout).build() {
-            Ok(client) => match client.get(&health_url).send().await {
-                Ok(resp) => resp.status().is_success(),
-                Err(_) => false,
-            },
+async fn check_proxy_health(
+    proxy: ProxyEntry,
+    client: Option<reqwest::Client>,
+    health_url: String,
+) -> (ProxyEntry, bool) {
+    let alive = match client {
+        Some(client) => match client.get(&health_url).send().await {
+            Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         },
-        Err(_) => false,
+        None => false,
     };
     (proxy, alive)
 }
