@@ -20,6 +20,7 @@ use crate::dashboard::{self, AlertKind, Flash};
 use crate::proxy_manager::{ProxyEntry, ProxyManager, ProxyType};
 
 const SESSION_COOKIE: &str = "gyroxide_session";
+const FLASH_COOKIE: &str = "gyroxide_flash";
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// In-memory dashboard sessions. Logout works because the dashboard honors a
@@ -285,13 +286,41 @@ async fn handle_web_request(
     if (method == Method::GET || method == Method::HEAD) && (path == "/" || path == "/admin") {
         let entries = pm.get_proxy_entries().await;
         let proxy_text = pm.get_raw_proxy_text().await;
-        let html = dashboard::render(&entries, &proxy_text, None, config.grafana_url.as_deref());
+        let flash_cookie = cookie_from_headers(req.headers(), FLASH_COOKIE)
+            .and_then(|val| decode_flash_cookie(&val));
+        let has_flash_cookie = flash_cookie.is_some();
+        let html = if let Some(fc) = flash_cookie {
+            let kind = match fc.kind.as_str() {
+                "success" => AlertKind::Success,
+                "error" => AlertKind::Error,
+                _ => AlertKind::Info,
+            };
+            let arg_refs: Vec<&str> = fc.args.iter().map(String::as_str).collect();
+            let flash = Flash {
+                kind,
+                key: &fc.key,
+                args: &arg_refs,
+                message: &fc.message,
+            };
+            dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref())
+        } else {
+            dashboard::render(&entries, &proxy_text, None, config.grafana_url.as_deref())
+        };
 
-        return Ok(Response::builder()
+        let mut builder = Response::builder()
             .status(StatusCode::OK)
-            .header("Content-Type", "text/html; charset=utf-8")
-            .body(Full::new(Bytes::from(html)))
-            .unwrap());
+            .header("Content-Type", "text/html; charset=utf-8");
+        if has_flash_cookie {
+            builder = builder.header(
+                "Set-Cookie",
+                format!(
+                    "{}=; Path=/admin; Max-Age=0; HttpOnly; SameSite=Lax",
+                    FLASH_COOKIE
+                ),
+            );
+        }
+
+        return Ok(builder.body(Full::new(Bytes::from(html))).unwrap());
     }
 
     if method == Method::POST && (path == "/admin" || path == "/api/proxies") {
@@ -364,6 +393,27 @@ async fn handle_web_request(
                     ),
                 }
             };
+
+        if path == "/admin" {
+            let kind_str = match kind {
+                AlertKind::Success => "success",
+                AlertKind::Info => "info",
+                AlertKind::Error => "error",
+            };
+            let cookie = encode_flash_cookie(&FlashCookie {
+                kind: kind_str.to_string(),
+                key: key.to_string(),
+                args,
+                message,
+            })
+            .map(|encoded| {
+                format!(
+                    "{}={}; Path=/admin; Max-Age=30; HttpOnly; SameSite=Lax",
+                    FLASH_COOKIE, encoded
+                )
+            });
+            return Ok(redirect("/admin", cookie));
+        }
 
         let entries = pm.get_proxy_entries().await;
         let proxy_text = pm.get_raw_proxy_text().await;
@@ -461,15 +511,41 @@ fn redirect(location: &str, set_cookie: Option<String>) -> Response<Full<Bytes>>
 
 /// Extracts the session token from the request's `Cookie` header, if any.
 fn session_from_headers(headers: &hyper::HeaderMap) -> Option<String> {
+    cookie_from_headers(headers, SESSION_COOKIE)
+}
+
+fn cookie_from_headers(headers: &hyper::HeaderMap, cookie_name: &str) -> Option<String> {
     let cookies = headers.get("cookie")?.to_str().ok()?;
     cookies.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
-        if name == SESSION_COOKIE {
+        if name == cookie_name {
             Some(value.to_string())
         } else {
             None
         }
     })
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FlashCookie {
+    kind: String,
+    key: String,
+    args: Vec<String>,
+    message: String,
+}
+
+fn encode_flash_cookie(flash: &FlashCookie) -> Option<String> {
+    use base64::Engine;
+    let json = serde_json::to_vec(flash).ok()?;
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json))
+}
+
+fn decode_flash_cookie(val: &str) -> Option<FlashCookie> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(val)
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 
