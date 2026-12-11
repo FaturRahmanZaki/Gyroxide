@@ -38,6 +38,8 @@ pub struct ProxyTestResult {
     /// `invalid`, `timeout`, `connect`, `http` or `other`.
     pub error_kind: Option<&'static str>,
     pub error: Option<String>,
+    /// The proxy's fail count after this test, when it is in the list.
+    pub fail_count: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,6 +229,23 @@ impl ProxyManager {
         }
     }
 
+    /// A failed dashboard test counts as a failure (the "Gagal" column) and
+    /// marks the proxy dead, like a failed health check.
+    async fn mark_test_failed(&self, proxy_url: &str) {
+        {
+            let mut proxies = self.proxies.write().await;
+            if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+                p.fail_count = p.fail_count.saturating_add(1);
+            }
+        }
+        self.mark_dead_now(proxy_url).await;
+    }
+
+    async fn fail_count_of(&self, proxy_url: &str) -> Option<u32> {
+        let proxies = self.proxies.read().await;
+        proxies.iter().find(|p| p.url == proxy_url).map(|p| p.fail_count)
+    }
+
     /// Marks a proxy dead immediately, bypassing `max_failures`, and applies
     /// exponential backoff for subsequent health checks.
     pub async fn mark_dead_now(&self, proxy_url: &str) {
@@ -347,13 +366,14 @@ impl ProxyManager {
         }
 
         let mut results = Vec::with_capacity(count);
-        for (url, result) in slots.into_iter().flatten() {
+        for (url, mut result) in slots.into_iter().flatten() {
             if let Some(url) = url {
                 if result.ok {
                     self.mark_alive(&url).await;
                 } else if result.error_kind != Some("invalid") {
-                    self.mark_dead_now(&url).await;
+                    self.mark_test_failed(&url).await;
                 }
+                result.fail_count = self.fail_count_of(&url).await;
             }
             results.push(result);
         }
@@ -464,6 +484,7 @@ async fn test_one_proxy(
         ip: None,
         error_kind: None,
         error: None,
+        fail_count: None,
     };
 
     let Some(entry) = entry else {

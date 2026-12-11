@@ -181,7 +181,19 @@
       </div>
 
       <div class="table-footer">
-        <p id="paginationInfo" class="pagination-info" aria-live="polite">Menampilkan 0 dari 0 proxy</p>
+        <div class="footer-left">
+          <label class="page-size">
+            <span data-i18n="pageSize.label">Tampilkan</span>
+            <select id="pageSizeSelect" class="control control-sm" onchange="setPageSize(this.value)">
+              <option value="10">10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="all" data-i18n="pageSize.all">Semua</option>
+            </select>
+            <span data-i18n="pageSize.suffix">per halaman</span>
+          </label>
+          <p id="paginationInfo" class="pagination-info" aria-live="polite">Menampilkan 0 dari 0 proxy</p>
+        </div>
         <nav class="pagination" aria-label="Navigasi halaman" data-i18n-aria-label="pagination.nav">
           <button type="button" id="prevPageBtn" class="page-btn" onclick="render(currentPage - 1)" aria-label="Halaman sebelumnya" data-i18n-aria-label="pagination.prev">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m10 3.5-4.5 4.5L10 12.5"/></svg>

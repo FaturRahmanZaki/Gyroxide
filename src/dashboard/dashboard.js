@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  var PAGE_SIZE = 10;
+  var PAGE_SIZES = ['10', '25', '50', 'all'];
+  var STORAGE_PAGE_SIZE = 'gyroxide.pageSize';
   var STORAGE_THEME = 'gyroxide.theme';
   var STORAGE_LANG = 'gyroxide.lang';
   var STORAGE_GRAFANA_URL = 'gyroxide.grafana_url';
@@ -92,6 +93,9 @@
       'pagination.page': 'Halaman {0}',
       'pagination.info': 'Menampilkan {0}–{1} dari {2} proxy',
       'pagination.infoEmpty': 'Menampilkan 0 dari 0 proxy',
+      'pageSize.label': 'Tampilkan',
+      'pageSize.suffix': 'per halaman',
+      'pageSize.all': 'Semua',
 
       'tabs.bulk': 'Unggah massal',
       'tabs.raw': 'Editor mentah',
@@ -265,6 +269,9 @@
       'pagination.page': 'Page {0}',
       'pagination.info': 'Showing {0}–{1} of {2} proxies',
       'pagination.infoEmpty': 'Showing 0 of 0 proxies',
+      'pageSize.label': 'Show',
+      'pageSize.suffix': 'per page',
+      'pageSize.all': 'All',
 
       'tabs.bulk': 'Bulk upload',
       'tabs.raw': 'Raw editor',
@@ -359,6 +366,23 @@
   var selected = new Map();
   var toastTimer = null;
   var lang = document.documentElement.lang === 'en' ? 'en' : 'id';
+  /* '10' (default), '25', '50' or 'all'; remembered in the browser. */
+  var pageSizeChoice = '10';
+  try {
+    var savedSize = localStorage.getItem(STORAGE_PAGE_SIZE);
+    if (PAGE_SIZES.indexOf(savedSize) !== -1) pageSizeChoice = savedSize;
+  } catch (e) {}
+
+  function pageSize(total) {
+    return pageSizeChoice === 'all' ? Math.max(total, 1) : parseInt(pageSizeChoice, 10);
+  }
+
+  function setPageSize(value) {
+    if (PAGE_SIZES.indexOf(value) === -1) return;
+    pageSizeChoice = value;
+    try { localStorage.setItem(STORAGE_PAGE_SIZE, value); } catch (e) {}
+    render(1);
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -565,14 +589,15 @@
   function render(page) {
     var filtered = getFilteredRows();
     var total = filtered.length;
-    var pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    var size = pageSize(total);
+    var pages = Math.max(1, Math.ceil(total / size));
     var target = page || 1;
     if (target > pages) target = pages;
     if (target < 1) target = 1;
     currentPage = target;
 
-    var start = (currentPage - 1) * PAGE_SIZE;
-    var end = Math.min(start + PAGE_SIZE, total);
+    var start = (currentPage - 1) * size;
+    var end = Math.min(start + size, total);
 
     for (var i = 0; i < allRows.length; i++) {
       allRows[i].hidden = true;
@@ -907,15 +932,17 @@
     setStat('statAvailability', total ? (alive / total * 100).toFixed(1) + '%' : '—');
   }
 
-  function setRowStatus(row, alive) {
+  /* failCount: the server's count after the test (null when unknown). */
+  function setRowStatus(row, alive, failCount) {
     row.dataset.status = alive ? 'alive' : 'dead';
     var status = row.querySelector('.status');
     if (status) status.className = 'status ' + (alive ? 'status-alive' : 'status-dead');
     var text = row.querySelector('.status-text');
     if (text) text.textContent = alive ? t('status.alive') : t('status.dead');
-    if (alive) {
-      var fail = row.querySelector('.fail-count');
-      if (fail) { fail.textContent = '0'; fail.className = 'fail-count'; }
+    var fail = row.querySelector('.fail-count');
+    if (fail && failCount != null) {
+      fail.textContent = String(failCount);
+      fail.className = failCount > 0 ? 'fail-count has-fail' : 'fail-count';
     }
   }
 
@@ -926,7 +953,7 @@
     results.forEach(function (r) {
       if (!r.address || r.error_kind === 'invalid') return;
       var row = byAddr[r.address];
-      if (row) setRowStatus(row, r.ok);
+      if (row) setRowStatus(row, r.ok, r.fail_count);
     });
     if (opts && opts.quiet) return;
     refreshStats();
@@ -1354,6 +1381,8 @@
         if (e.target === monDlg) monDlg.close();
       });
     }
+    var sizeSelect = $('pageSizeSelect');
+    if (sizeSelect) sizeSelect.value = pageSizeChoice;
     applyTranslations();
     applyThemeState();
     updateSelectionUI();
@@ -1362,6 +1391,7 @@
   }
 
   window.render = render;
+  window.setPageSize = setPageSize;
   window.toggleTheme = toggleTheme;
   window.setLanguage = setLanguage;
   window.handleRowCheckboxChange = handleRowCheckboxChange;
