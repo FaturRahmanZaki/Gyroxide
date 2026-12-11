@@ -250,6 +250,8 @@ Run in the background:
 docker compose up -d
 ```
 
+> **Windows:** if `docker compose up` fails with `ports are not available ... 127.0.0.1:49153 ... forbidden by its access permissions`, Windows has reserved that port (Hyper-V/WSL often reserves 49152-49251; check with `netsh interface ipv4 show excludedportrange protocol=tcp`). Set another host port in `.env`, e.g. `DASHBOARD_HOST_PORT=19153`, and open the dashboard at `http://localhost:19153/admin`.
+
 View real-time logs:
 ```bash
 docker compose logs -f

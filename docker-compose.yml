@@ -8,7 +8,9 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-      - "127.0.0.1:49153:49152"
+      # Dashboard & metrics, bound to localhost. Host port overridable with
+      # DASHBOARD_HOST_PORT in .env (Windows reserves 49152-49251 for Hyper-V/WSL).
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-49153}:49152"
     volumes:
       # Mount a directory, not the single file: a single-file bind mount turns
       # into a directory when the host file is missing, and keeps pointing at
