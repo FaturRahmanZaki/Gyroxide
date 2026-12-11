@@ -27,6 +27,7 @@ async fn main() -> Result<()> {
     let entries = proxy_manager.get_proxy_entries().await;
     let (alive, total) = proxy_manager.get_stats().await;
     metrics.update_proxy_stats(&entries);
+    metrics.set_rotation_mode(proxy_manager.rotation_mode().await);
 
     {
         let pm = proxy_manager.clone();

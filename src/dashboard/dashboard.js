@@ -103,6 +103,47 @@
       'raw.note': 'Gunakan hanya jika Anda perlu mengganti daftar secara keseluruhan.',
       'raw.submit': 'Simpan dan timpa',
 
+      'tabs.test': 'Tes proxy',
+      'list.testAll': 'Tes semua',
+      'list.testing': 'Mengetes {0}/{1}…',
+      'list.stop': 'Hentikan',
+      'list.done': 'Tes selesai: {0} lolos · {1} gagal',
+      'list.stopped': 'Tes dihentikan: {0} lolos · {1} gagal',
+      'list.empty': 'Daftar proxy masih kosong',
+      'selection.test': 'Tes',
+      'test.addTitle': 'Tambahkan proxy',
+      'test.addPrompt': 'Apakah Anda ingin menambahkan {0} proxy yang berhasil ke daftar proxy?',
+      'test.addOk': 'Tambahkan',
+      'row.test': 'Tes proxy',
+      'test.hint': 'Satu proxy per baris, format sama dengan unggah massal. Proxy dites lewat server Gyroxide ke URL health check. Proxy yang sudah ada di daftar ikut diperbarui statusnya; proxy baru tidak ditambahkan otomatis.',
+      'test.label': 'Proxy yang akan dites',
+      'test.fill': 'Isi dari daftar',
+      'test.run': 'Tes semua',
+      'test.running': 'Mengetes {0} proxy…',
+      'test.copyPassed': 'Salin yang lolos',
+      'test.addPassed': 'Tambahkan yang lolos ke daftar',
+      'test.th.proxy': 'Proxy',
+      'test.th.latency': 'Latensi',
+      'test.th.ip': 'IP keluar',
+      'test.th.detail': 'Keterangan',
+      'test.pass': 'Lolos',
+      'test.fail': 'Gagal',
+      'test.summary': '{0} lolos · {1} gagal · dari {2} proxy',
+      'test.truncated': 'Hanya {0} baris pertama yang dites.',
+      'test.err.invalid': 'Format tidak valid',
+      'test.err.timeout': 'Timeout',
+      'test.err.connect': 'Tidak bisa terhubung',
+      'test.err.http': 'Respons tidak sukses',
+      'test.err.other': 'Gagal',
+      'test.err.session': 'Sesi habis atau server menolak, muat ulang halaman',
+      'test.err.network': 'Tidak bisa menghubungi server Gyroxide',
+      'test.toastOk': '✓ {0} — {1} ms, IP {2}',
+      'test.toastFail': '✗ {0} — {1}',
+      'test.nothing': 'Belum ada proxy untuk dites',
+      'test.noPassed': 'Belum ada proxy yang lolos',
+      'test.copied': '{0} proxy lolos disalin',
+      'test.busy': 'Tes lain masih berjalan',
+
       'footer.product': 'Gyroxide · Auto-rotate proxy gateway',
       'footer.metrics': 'Prometheus metrics tersedia di',
 
@@ -131,7 +172,12 @@
       'alert.replaceErr': 'Gagal memperbarui: {0}',
       'alert.appendOk': 'Berhasil menambahkan {0} proxy baru! (Total sekarang: {1} proxy)',
       'alert.appendNone': 'Tidak ada proxy baru yang ditambahkan (semua proxy sudah ada dalam daftar atau format tidak valid). Total: {0} proxy',
-      'alert.appendErr': 'Gagal menambahkan: {0}'
+      'alert.appendErr': 'Gagal menambahkan: {0}',
+      'alert.modeOk': 'Mode rotasi diganti ke {0}.',
+      'alert.modeErr': 'Gagal menyimpan mode rotasi: {0}',
+      'mode.label': 'Mode rotasi',
+      'mode.desc.round_robin': 'Setiap request bergiliran memakai proxy hidup berikutnya.',
+      'mode.desc.fallback': 'Selalu mulai dari proxy hidup teratas; pindah ke proxy berikutnya bila tidak merespons dalam {0} ms.'
     },
 
     en: {
@@ -230,6 +276,47 @@
       'raw.note': 'Use only when you need to replace the entire list.',
       'raw.submit': 'Save and overwrite',
 
+      'tabs.test': 'Test proxies',
+      'list.testAll': 'Test all',
+      'list.testing': 'Testing {0}/{1}…',
+      'list.stop': 'Stop',
+      'list.done': 'Test finished: {0} passed · {1} failed',
+      'list.stopped': 'Test stopped: {0} passed · {1} failed',
+      'list.empty': 'The proxy list is empty',
+      'selection.test': 'Test',
+      'test.addTitle': 'Add proxies',
+      'test.addPrompt': 'Do you want to add the {0} passed proxies to the proxy list?',
+      'test.addOk': 'Add',
+      'row.test': 'Test proxy',
+      'test.hint': 'One proxy per line, same format as bulk upload. Proxies are tested from the Gyroxide server against the health check URL. Proxies already in the list get their status updated; new ones are not added automatically.',
+      'test.label': 'Proxies to test',
+      'test.fill': 'Fill from list',
+      'test.run': 'Test all',
+      'test.running': 'Testing {0} proxies…',
+      'test.copyPassed': 'Copy passed',
+      'test.addPassed': 'Add passed to list',
+      'test.th.proxy': 'Proxy',
+      'test.th.latency': 'Latency',
+      'test.th.ip': 'Exit IP',
+      'test.th.detail': 'Details',
+      'test.pass': 'Passed',
+      'test.fail': 'Failed',
+      'test.summary': '{0} passed · {1} failed · of {2} proxies',
+      'test.truncated': 'Only the first {0} lines were tested.',
+      'test.err.invalid': 'Invalid format',
+      'test.err.timeout': 'Timeout',
+      'test.err.connect': 'Could not connect',
+      'test.err.http': 'Unsuccessful response',
+      'test.err.other': 'Failed',
+      'test.err.session': 'Session expired or the server refused, reload the page',
+      'test.err.network': 'Could not reach the Gyroxide server',
+      'test.toastOk': '✓ {0} — {1} ms, IP {2}',
+      'test.toastFail': '✗ {0} — {1}',
+      'test.nothing': 'No proxies to test',
+      'test.noPassed': 'No passed proxies yet',
+      'test.copied': '{0} passed proxies copied',
+      'test.busy': 'Another test is still running',
+
       'footer.product': 'Gyroxide · Auto-rotate proxy gateway',
       'footer.metrics': 'Prometheus metrics available at',
 
@@ -258,7 +345,12 @@
       'alert.replaceErr': 'Update failed: {0}',
       'alert.appendOk': 'Added {0} new proxies! (Total: {1} proxies)',
       'alert.appendNone': 'No new proxies added (all already exist or the format is invalid). Total: {0} proxies',
-      'alert.appendErr': 'Add failed: {0}'
+      'alert.appendErr': 'Add failed: {0}',
+      'alert.modeOk': 'Rotation mode switched to {0}.',
+      'alert.modeErr': 'Could not save the rotation mode: {0}',
+      'mode.label': 'Rotation mode',
+      'mode.desc.round_robin': 'Each request takes the next alive proxy in turn.',
+      'mode.desc.fallback': 'Always starts at the first alive proxy; moves to the next one when a proxy does not respond within {0} ms.'
     }
   };
 
@@ -339,6 +431,12 @@
     }
   }
 
+  function updateModeDesc() {
+    var el = $('modeDesc');
+    if (!el) return;
+    el.textContent = t('mode.desc.' + el.dataset.mode, [el.dataset.fallbackMs]);
+  }
+
   function updateBulkLabel() {
     var section = $('bulkSection');
     var label = $('toggleBulkLabel');
@@ -390,6 +488,8 @@
 
     updateRowStatusLabels();
     updateBulkLabel();
+    updateListTestButton();
+    updateModeDesc();
     updateLangButtons();
     translateAlert();
   }
@@ -753,13 +853,341 @@
   }
 
   function switchBulkTab(name) {
-    var upload = name === 'upload';
-    $('tabUploadBtn').classList.toggle('active', upload);
-    $('tabRawBtn').classList.toggle('active', !upload);
-    $('tabUploadBtn').setAttribute('aria-selected', upload ? 'true' : 'false');
-    $('tabRawBtn').setAttribute('aria-selected', upload ? 'false' : 'true');
-    $('bulkUploadPane').hidden = !upload;
-    $('bulkRawPane').hidden = upload;
+    var tabs = { upload: ['tabUploadBtn', 'bulkUploadPane'], raw: ['tabRawBtn', 'bulkRawPane'], test: ['tabTestBtn', 'bulkTestPane'] };
+    Object.keys(tabs).forEach(function (key) {
+      var on = key === name;
+      var btn = $(tabs[key][0]);
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      $(tabs[key][1]).hidden = !on;
+    });
+  }
+
+  /* ---------- Proxy test ---------- */
+
+  var testBusy = false;
+  var lastTestResults = [];
+
+  /* The test runs on the Gyroxide server (a browser cannot route a request
+     through an arbitrary proxy); this page only sends the lines and shows
+     what came back. */
+  function requestTest(text) {
+    return fetch('/admin/test', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: text
+    }).then(function (res) {
+      var type = res.headers.get('Content-Type') || '';
+      if (!res.ok || type.indexOf('application/json') === -1) {
+        throw new Error('session');
+      }
+      return res.json();
+    }, function () {
+      throw new Error('network');
+    });
+  }
+
+  function testErrorText(r) {
+    var label = t('test.err.' + (r.error_kind || 'other'));
+    return r.error ? label + ': ' + r.error : label;
+  }
+
+  function setStat(id, value) {
+    var el = $(id);
+    if (el) el.textContent = value;
+  }
+
+  function refreshStats() {
+    var total = allRows.length;
+    var alive = allRows.filter(function (row) { return row.dataset.status === 'alive'; }).length;
+    setStat('statTotal', total);
+    setStat('statAlive', alive);
+    setStat('statDead', total - alive);
+    setStat('statAvailability', total ? (alive / total * 100).toFixed(1) + '%' : '—');
+  }
+
+  function setRowStatus(row, alive) {
+    row.dataset.status = alive ? 'alive' : 'dead';
+    var status = row.querySelector('.status');
+    if (status) status.className = 'status ' + (alive ? 'status-alive' : 'status-dead');
+    var text = row.querySelector('.status-text');
+    if (text) text.textContent = alive ? t('status.alive') : t('status.dead');
+    if (alive) {
+      var fail = row.querySelector('.fail-count');
+      if (fail) { fail.textContent = '0'; fail.className = 'fail-count'; }
+    }
+  }
+
+  /* Mirror test results onto rows already in the table, as the server just did. */
+  function applyResultsToRows(results, opts) {
+    var byAddr = {};
+    allRows.forEach(function (row) { byAddr[row.dataset.addr] = row; });
+    results.forEach(function (r) {
+      if (!r.address || r.error_kind === 'invalid') return;
+      var row = byAddr[r.address];
+      if (row) setRowStatus(row, r.ok);
+    });
+    if (opts && opts.quiet) return;
+    refreshStats();
+    render(currentPage);
+  }
+
+  /* Test one table row; resolves with the result, or null on a request error. */
+  function testRow(row) {
+    var btn = row.querySelector('.test-btn');
+    if (btn) { btn.classList.add('testing'); btn.disabled = true; }
+    return requestTest(row.dataset.raw || row.dataset.addr)
+      .then(function (data) {
+        var r = data.results && data.results[0];
+        if (!r) throw new Error('session');
+        applyResultsToRows([r], { quiet: true });
+        setRowNote(row, r);
+        return r;
+      })
+      .then(null, function (e) {
+        showToast(t('test.err.' + (e.message === 'network' ? 'network' : 'session')), true);
+        return null;
+      })
+      .then(function (r) {
+        if (btn) { btn.classList.remove('testing'); btn.disabled = false; }
+        return r;
+      });
+  }
+
+  /* Latency (or the error) next to the status, so a list test leaves a trace on each row. */
+  function setRowNote(row, r) {
+    var status = row.querySelector('.status');
+    if (!status) return;
+    var note = row.querySelector('.status-note');
+    if (!note) {
+      note = document.createElement('span');
+      note.className = 'status-note';
+      status.parentNode.appendChild(note);
+    }
+    note.textContent = r.ok ? r.latency_ms + ' ms' : '';
+    status.parentNode.title = r.ok
+      ? (r.latency_ms + ' ms · IP ' + (r.ip || '—'))
+      : testErrorText(r);
+  }
+
+  function testRowProxy(btn) {
+    var row = btn.closest('tr');
+    if (!row || btn.classList.contains('testing')) return;
+    testRow(row).then(function (r) {
+      if (!r) return;
+      refreshStats();
+      render(currentPage);
+      if (r.ok) {
+        showToast(t('test.toastOk', [row.dataset.addr, r.latency_ms, r.ip || '—']));
+      } else {
+        showToast(t('test.toastFail', [row.dataset.addr, testErrorText(r)]), true);
+      }
+    });
+  }
+
+  /* List test: rows are tested one request each, a few at a time, so every
+     row updates as soon as its own result is in. */
+  var LIST_TEST_CONCURRENCY = 4;
+  var listTest = null;
+
+  function updateListTestButton() {
+    var btn = $('listTestBtn');
+    var label = $('listTestLabel');
+    if (!btn || !label) return;
+    if (listTest) {
+      btn.classList.add('busy');
+      label.textContent = t('list.testing', [listTest.done, listTest.total]) + ' · ' + t('list.stop');
+    } else {
+      btn.classList.remove('busy');
+      label.textContent = t('list.testAll');
+    }
+  }
+
+  function runListTest(rows) {
+    if (listTest) {
+      listTest.stopped = true;
+      return;
+    }
+    if (!rows.length) {
+      showToast(t('list.empty'), true);
+      return;
+    }
+    var state = listTest = { queue: rows.slice(), total: rows.length, done: 0, passed: 0, failed: 0, stopped: false };
+    updateListTestButton();
+
+    function worker() {
+      if (state.stopped || !state.queue.length) return Promise.resolve();
+      var row = state.queue.shift();
+      return testRow(row).then(function (r) {
+        state.done++;
+        if (!r) state.stopped = true; // server unreachable or session gone: one toast, not one per row
+        else if (r.ok) state.passed++;
+        else state.failed++;
+        refreshStats();
+        updateListTestButton();
+        return worker();
+      });
+    }
+
+    var workers = [];
+    for (var i = 0; i < Math.min(LIST_TEST_CONCURRENCY, rows.length); i++) workers.push(worker());
+    Promise.all(workers).then(function () {
+      listTest = null;
+      updateListTestButton();
+      render(currentPage);
+      showToast(t(state.stopped ? 'list.stopped' : 'list.done', [state.passed, state.failed]), state.failed > 0 && state.passed === 0);
+    });
+  }
+
+  function testAllListed() {
+    runListTest(allRows);
+  }
+
+  function testSelectedProxies() {
+    var rows = allRows.filter(function (row) { return selected.has(row.dataset.addr); });
+    if (!rows.length && !listTest) {
+      showToast(t('toast.noneSelected'), true);
+      return;
+    }
+    runListTest(rows);
+  }
+
+  function fillTestFromList() {
+    var raws = allRows.map(function (row) { return row.dataset.raw || row.dataset.addr; });
+    $('testInput').value = raws.join('\n');
+    $('testInput').focus();
+  }
+
+  function cell(tr, content, className) {
+    var td = document.createElement('td');
+    if (className) td.className = className;
+    if (content instanceof Node) td.appendChild(content); else td.textContent = content;
+    tr.appendChild(td);
+    return td;
+  }
+
+  function renderTestResults(data) {
+    var results = data.results || [];
+    lastTestResults = results;
+    var body = $('testResultBody');
+    body.textContent = '';
+
+    results.forEach(function (r, i) {
+      var tr = document.createElement('tr');
+      cell(tr, String(i + 1), 'col-num');
+
+      var code = document.createElement('code');
+      code.textContent = r.address || r.input;
+      code.title = r.input;
+      cell(tr, code);
+
+      var status = document.createElement('span');
+      status.className = 'status ' + (r.ok ? 'status-alive' : 'status-dead');
+      var dot = document.createElement('span');
+      dot.className = 'status-dot';
+      status.appendChild(dot);
+      status.appendChild(document.createTextNode(r.ok ? t('test.pass') : t('test.fail')));
+      cell(tr, status);
+
+      cell(tr, r.latency_ms != null ? r.latency_ms + ' ms' : '—', 'num');
+      var ip = document.createElement('code');
+      ip.textContent = r.ip || '—';
+      cell(tr, ip);
+      cell(tr, r.ok ? '' : testErrorText(r), 'detail');
+      body.appendChild(tr);
+    });
+
+    var passed = results.filter(function (r) { return r.ok; }).length;
+    // Only numbers go into the markup, so innerHTML is safe here.
+    var html = t('test.summary', [
+      '<span class="good">' + passed + '</span>',
+      '<span class="bad">' + (results.length - passed) + '</span>',
+      results.length
+    ]);
+    if (data.truncated) html += ' · ' + t('test.truncated', [Number(data.limit)]);
+    $('testSummary').innerHTML = html;
+    $('testResults').hidden = false;
+  }
+
+  function runBulkTest() {
+    if (testBusy) { showToast(t('test.busy'), true); return; }
+    var text = $('testInput').value || '';
+    var count = text.split('\n').filter(function (l) {
+      var s = l.trim();
+      return s && s.charAt(0) !== '#';
+    }).length;
+    if (!count) {
+      showToast(t('test.nothing'), true);
+      $('testInput').focus();
+      return;
+    }
+
+    var btn = $('testRunBtn');
+    testBusy = true;
+    btn.disabled = true;
+    btn.classList.add('busy');
+    $('testRunLabel').textContent = t('test.running', [count]);
+
+    requestTest(text)
+      .then(function (data) {
+        renderTestResults(data);
+        applyResultsToRows(data.results || []);
+        offerToAddPassed();
+      })
+      .catch(function (e) {
+        showToast(t('test.err.' + (e.message === 'network' ? 'network' : 'session')), true);
+      })
+      .then(function () {
+        testBusy = false;
+        btn.disabled = false;
+        btn.classList.remove('busy');
+        $('testRunLabel').textContent = t('test.run');
+      });
+  }
+
+  function passedInputs() {
+    return lastTestResults.filter(function (r) { return r.ok; }).map(function (r) { return r.input; });
+  }
+
+  function copyPassedProxies() {
+    var list = passedInputs();
+    if (!list.length) { showToast(t('test.noPassed'), true); return; }
+    copyText(list.join('\n'))
+      .then(function () { showToast(t('test.copied', [list.length])); })
+      .catch(function () { showToast(t('toast.copyFailed'), true); });
+  }
+
+  /* Passed proxies that are not in the list yet, one per address. */
+  function newPassedInputs() {
+    var known = {};
+    allRows.forEach(function (row) { known[row.dataset.addr] = true; });
+    var out = [];
+    lastTestResults.forEach(function (r) {
+      if (!r.ok || !r.address || known[r.address]) return;
+      known[r.address] = true;
+      out.push(r.input);
+    });
+    return out;
+  }
+
+  function offerToAddPassed() {
+    var list = newPassedInputs();
+    if (!list.length) return;
+    confirmAction({
+      title: t('test.addTitle'),
+      message: t('test.addPrompt', [list.length]),
+      okLabel: t('test.addOk'),
+      danger: false
+    }).then(function (ok) {
+      if (ok) submitForm('append', list.join('\n'));
+    });
+  }
+
+  function addPassedProxies() {
+    var list = passedInputs();
+    if (!list.length) { showToast(t('test.noPassed'), true); return; }
+    submitForm('append', list.join('\n'));
   }
 
   function getServerGrafanaUrl() {
@@ -887,7 +1315,7 @@
   function setupRowClicks() {
     for (var i = 0; i < allRows.length; i++) {
       allRows[i].addEventListener('click', function (e) {
-        if (['INPUT', 'BUTTON', 'A', 'CODE', 'TEXTAREA', 'SELECT'].indexOf(e.target.tagName) !== -1) return;
+        if (e.target.closest('input, button, a, code, textarea, select')) return;
         var cb = this.querySelector('.row-checkbox');
         if (!cb) return;
         cb.checked = !cb.checked;
@@ -940,6 +1368,13 @@
   window.submitRawEditor = submitRawEditor;
   window.toggleBulkEditor = toggleBulkEditor;
   window.switchBulkTab = switchBulkTab;
+  window.testRowProxy = testRowProxy;
+  window.testAllListed = testAllListed;
+  window.testSelectedProxies = testSelectedProxies;
+  window.fillTestFromList = fillTestFromList;
+  window.runBulkTest = runBulkTest;
+  window.copyPassedProxies = copyPassedProxies;
+  window.addPassedProxies = addPassedProxies;
   window.handleMonitoringClick = handleMonitoringClick;
   window.openMonitoringModal = openMonitoringModal;
   window.closeMonitoringModal = closeMonitoringModal;

@@ -1,6 +1,42 @@
 use anyhow::Result;
 use std::env;
 
+/// How a request picks its upstream proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RotationMode {
+    /// Each request takes the next alive proxy in turn.
+    RoundRobin,
+    /// Each request starts at the first alive proxy in list order and moves on
+    /// to the next one when a proxy does not respond within the fallback timeout.
+    Fallback,
+}
+
+impl RotationMode {
+    pub const ALL: [RotationMode; 2] = [RotationMode::RoundRobin, RotationMode::Fallback];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RotationMode::RoundRobin => "round_robin",
+            RotationMode::Fallback => "fallback",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RotationMode::RoundRobin => "Round robin",
+            RotationMode::Fallback => "Fallback",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "round_robin" | "roundrobin" | "rr" => Some(RotationMode::RoundRobin),
+            "fallback" | "failover" => Some(RotationMode::Fallback),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub port: u16,
@@ -15,6 +51,11 @@ pub struct Config {
     pub auth_password: Option<String>,
     pub block_private_ips: bool,
     pub grafana_url: Option<String>,
+    /// Starting rotation mode; a choice saved from the dashboard wins over it.
+    pub rotation_mode: RotationMode,
+    /// In fallback mode, how long a proxy gets to connect/handshake before the
+    /// request moves on to the next proxy.
+    pub fallback_timeout_ms: u64,
 }
 
 impl Config {
@@ -81,6 +122,17 @@ impl Config {
                 if trimmed.is_empty() { None } else { Some(trimmed) }
             });
 
+        let rotation_mode = env::var("ROTATION_MODE")
+            .ok()
+            .and_then(|v| RotationMode::parse(&v))
+            .unwrap_or(RotationMode::RoundRobin);
+
+        let fallback_timeout_ms = env::var("FALLBACK_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+            .unwrap_or(1000);
+
         Ok(Self {
             port,
             metrics_port,
@@ -94,6 +146,8 @@ impl Config {
             auth_password,
             block_private_ips,
             grafana_url,
+            rotation_mode,
+            fallback_timeout_ms,
         })
     }
 }

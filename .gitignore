@@ -8,6 +8,7 @@ target/
 # Proxy list (keep proxies.txt private!)
 proxies.txt
 data/
+settings.json
 
 # Log files & directories
 logs/

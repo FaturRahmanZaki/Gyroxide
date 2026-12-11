@@ -15,9 +15,28 @@ use tokio::{
 use tracing::{error, info, warn};
 use url::Url;
 
-use crate::config::Config;
+use crate::config::{Config, RotationMode};
 
 const MAX_CONCURRENT_HEALTH_CHECKS: usize = 32;
+/// Most lines one dashboard test run may check, so a huge paste cannot tie
+/// the server up.
+pub const MAX_TEST_LINES: usize = 500;
+
+/// Outcome of testing one line from the dashboard's proxy test.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ProxyTestResult {
+    /// The line as the user wrote it.
+    pub input: String,
+    /// `host:port`, when the line parsed.
+    pub address: Option<String>,
+    pub ok: bool,
+    pub latency_ms: Option<u64>,
+    /// Exit IP reported by the health check URL, when it says one.
+    pub ip: Option<String>,
+    /// `invalid`, `timeout`, `connect`, `http` or `other`.
+    pub error_kind: Option<&'static str>,
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProxyType {
@@ -110,6 +129,7 @@ impl ProxyEntry {
 pub struct ProxyManager {
     proxies: Arc<RwLock<Vec<ProxyEntry>>>,
     index: Arc<AtomicUsize>,
+    mode: RwLock<RotationMode>,
     health_clients: Arc<RwLock<HashMap<String, reqwest::Client>>>,
     pub config: Arc<Config>,
 }
@@ -119,32 +139,65 @@ impl ProxyManager {
         let proxies = load_proxies(proxy_file).await?;
         info!("Loaded {} proxies from '{}'", proxies.len(), proxy_file);
 
+        let mode = load_saved_mode(&settings_path(proxy_file))
+            .await
+            .unwrap_or(config.rotation_mode);
+        info!("Rotation mode: {}", mode.label());
+
         Ok(Self {
             proxies: Arc::new(RwLock::new(proxies)),
             index: Arc::new(AtomicUsize::new(0)),
+            mode: RwLock::new(mode),
             health_clients: Arc::new(RwLock::new(HashMap::new())),
             config,
         })
     }
 
-    pub async fn next_proxy(&self) -> Option<ProxyEntry> {
+    pub async fn rotation_mode(&self) -> RotationMode {
+        *self.mode.read().await
+    }
+
+    /// Switch the rotation mode and save it next to the proxy file, so it
+    /// survives a restart. Nothing changes if the save fails.
+    pub async fn set_rotation_mode(&self, mode: RotationMode) -> Result<()> {
+        let mut current = self.mode.write().await;
+        let json = serde_json::json!({ "rotation_mode": mode.as_str() });
+        let text = serde_json::to_string_pretty(&json)? + "\n";
+        write_text_file(&settings_path(&self.config.proxy_file), &text).await?;
+        *current = mode;
+        info!("Rotation mode set to {}", mode.label());
+        Ok(())
+    }
+
+    /// The proxies one request should try, in order.
+    ///
+    /// - Round robin: the alive proxies, starting one further along the list
+    ///   on every request.
+    /// - Fallback: the alive proxies in list order, so the first alive proxy
+    ///   is always tried first.
+    ///
+    /// When no proxy is alive, every proxy is tried in the same order rather
+    /// than failing outright.
+    pub async fn proxy_plan(&self) -> Vec<ProxyEntry> {
+        let mode = self.rotation_mode().await;
         let proxies = self.proxies.read().await;
         if proxies.is_empty() {
-            return None;
+            return Vec::new();
         }
 
         let total = proxies.len();
-        let start = self.index.fetch_add(1, Ordering::Relaxed);
+        let start = match mode {
+            RotationMode::RoundRobin => self.index.fetch_add(1, Ordering::Relaxed) % total,
+            RotationMode::Fallback => 0,
+        };
+        let ordered = (0..total).map(|i| &proxies[(start + i) % total]);
 
-        for i in 0..total {
-            let idx = (start + i) % total;
-            if proxies[idx].is_alive {
-                return Some(proxies[idx].clone());
-            }
+        let alive: Vec<ProxyEntry> = ordered.clone().filter(|p| p.is_alive).cloned().collect();
+        if !alive.is_empty() {
+            return alive;
         }
-
-        warn!("All proxies are dead! Falling back to round-robin proxy");
-        Some(proxies[start % total].clone())
+        warn!("All proxies are dead! Trying every proxy anyway");
+        ordered.cloned().collect()
     }
 
     pub async fn mark_dead(&self, proxy_url: &str) {
@@ -186,10 +239,6 @@ impl ProxyManager {
                 warn!("Proxy DEAD [{}] (failed health check)", proxy_url);
             }
         }
-    }
-
-    pub async fn total_count(&self) -> usize {
-        self.proxies.read().await.len()
     }
 
     pub async fn get_raw_proxy_text(&self) -> String {
@@ -253,6 +302,61 @@ impl ProxyManager {
         let total = proxies.len();
         info!("Appended {} new proxies (total {})", added_count, total);
         Ok((added_count, total))
+    }
+
+    /// Test proxies given in `proxies.txt` format, one per line, the same way
+    /// the health check does (a request to `HEALTH_CHECK_URL` through each
+    /// proxy). Proxies already in the list get their alive/dead state updated
+    /// from the result; new ones are only tested, never added.
+    pub async fn test_proxies_from_text(&self, text: &str) -> (Vec<ProxyTestResult>, bool) {
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(String::from)
+            .collect();
+        let truncated = lines.len() > MAX_TEST_LINES;
+        lines.truncate(MAX_TEST_LINES);
+
+        let timeout = Duration::from_secs(self.config.request_timeout_secs.max(1));
+        let url = self.config.health_check_url.clone();
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS));
+        let count = lines.len();
+
+        let mut set = tokio::task::JoinSet::new();
+        for (idx, line) in lines.into_iter().enumerate() {
+            let sem = semaphore.clone();
+            let url = url.clone();
+            set.spawn(async move {
+                let _permit = sem.acquire_owned().await.ok();
+                let entry = ProxyEntry::parse(&line);
+                let result = test_one_proxy(line, entry.as_ref(), &url, timeout).await;
+                (idx, entry.map(|e| e.url), result)
+            });
+        }
+
+        let mut slots: Vec<Option<(Option<String>, ProxyTestResult)>> = vec![None; count];
+        while let Some(joined) = set.join_next().await {
+            if let Ok((idx, url, result)) = joined {
+                slots[idx] = Some((url, result));
+            }
+        }
+
+        let mut results = Vec::with_capacity(count);
+        for (url, result) in slots.into_iter().flatten() {
+            if let Some(url) = url {
+                if result.ok {
+                    self.mark_alive(&url).await;
+                } else if result.error_kind != Some("invalid") {
+                    self.mark_dead_now(&url).await;
+                }
+            }
+            results.push(result);
+        }
+
+        let passed = results.iter().filter(|r| r.ok).count();
+        info!("Dashboard proxy test: {}/{} passed", passed, results.len());
+        (results, truncated)
     }
 
     pub async fn get_stats(&self) -> (usize, usize) {
@@ -342,6 +446,92 @@ impl ProxyManager {
     }
 }
 
+async fn test_one_proxy(
+    input: String,
+    entry: Option<&ProxyEntry>,
+    url: &str,
+    timeout: Duration,
+) -> ProxyTestResult {
+    let mut result = ProxyTestResult {
+        input,
+        address: entry.map(|e| format!("{}:{}", e.host, e.port)),
+        ok: false,
+        latency_ms: None,
+        ip: None,
+        error_kind: None,
+        error: None,
+    };
+
+    let Some(entry) = entry else {
+        result.error_kind = Some("invalid");
+        return result;
+    };
+
+    let client = match reqwest::Proxy::all(&entry.url)
+        .and_then(|proxy| reqwest::Client::builder().proxy(proxy).timeout(timeout).build())
+    {
+        Ok(c) => c,
+        Err(e) => {
+            result.error_kind = Some("invalid");
+            result.error = Some(e.to_string());
+            return result;
+        }
+    };
+
+    let started = Instant::now();
+    match client.get(url).send().await {
+        Ok(resp) => {
+            result.latency_ms = Some(started.elapsed().as_millis() as u64);
+            let status = resp.status();
+            if status.is_success() {
+                result.ok = true;
+                let body = resp.text().await.unwrap_or_default();
+                result.ip = exit_ip_from_body(&body);
+            } else {
+                result.error_kind = Some("http");
+                result.error = Some(format!("HTTP {}", status.as_u16()));
+            }
+        }
+        Err(e) => {
+            result.error_kind = Some(if e.is_timeout() {
+                "timeout"
+            } else if e.is_connect() {
+                "connect"
+            } else {
+                "other"
+            });
+            result.error = Some(root_cause(&e));
+        }
+    }
+    result
+}
+
+/// Pull the exit IP out of a health check response: `{"origin": ...}`
+/// (httpbin), `{"ip": ...}` (ipify and friends), or a bare IP in plain text.
+fn exit_ip_from_body(body: &str) -> Option<String> {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(body) {
+        for key in ["origin", "ip", "query"] {
+            if let Some(ip) = json.get(key).and_then(|v| v.as_str()) {
+                return Some(ip.to_string());
+            }
+        }
+        return None;
+    }
+    let trimmed = body.trim();
+    (!trimmed.is_empty() && trimmed.len() <= 64 && trimmed.parse::<std::net::IpAddr>().is_ok())
+        .then(|| trimmed.to_string())
+}
+
+/// The innermost error message, which is the one that says what went wrong
+/// (reqwest's top-level message is just "error sending request").
+fn root_cause(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut cur = err;
+    while let Some(next) = cur.source() {
+        cur = next;
+    }
+    cur.to_string()
+}
+
 /// Fetches the configured health check URL through the given proxy.
 /// A proxy is considered alive only if the full request round-trip succeeds,
 /// not merely because its TCP port is open.
@@ -379,6 +569,30 @@ fn resolve_proxy_path(path: &str) -> PathBuf {
 /// never leaves a truncated list. If rename is not possible (e.g. the file
 /// itself is a single-file bind mount), fall back to an in-place write.
 async fn write_proxy_file(path: &Path, content: &str) -> Result<()> {
+    write_text_file(path, content).await
+}
+
+/// `settings.json`, kept in the same folder as the proxy file (with Docker,
+/// the mounted `data/` folder), for choices made in the dashboard.
+fn settings_path(proxy_file: &str) -> PathBuf {
+    resolve_proxy_path(proxy_file).with_file_name("settings.json")
+}
+
+async fn load_saved_mode(path: &Path) -> Option<RotationMode> {
+    let text = fs::read_to_string(path).await.ok()?;
+    let json: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("Ignoring unreadable settings file '{}': {}", path.display(), e);
+            return None;
+        }
+    };
+    json.get("rotation_mode")
+        .and_then(|v| v.as_str())
+        .and_then(RotationMode::parse)
+}
+
+async fn write_text_file(path: &Path, content: &str) -> Result<()> {
     if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(parent).await.with_context(|| {
             format!("cannot create directory '{}'", parent.display())
@@ -403,7 +617,7 @@ async fn write_proxy_file(path: &Path, content: &str) -> Result<()> {
             e
         );
         fs::write(path, content).await.map_err(|e| {
-            error!("Failed to write proxies to '{}': {}", path.display(), e);
+            error!("Failed to write '{}': {}", path.display(), e);
             anyhow!("cannot write '{}': {}", path.display(), e)
         })?;
     }

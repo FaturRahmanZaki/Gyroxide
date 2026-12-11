@@ -5,6 +5,7 @@
 //!   dashboard.css    stylesheet, inlined into the response
 //!   dashboard.js     client-side behaviour (table, theme, language), inlined
 
+use crate::config::RotationMode;
 use crate::proxy_manager::{ProxyEntry, ProxyType};
 
 const TEMPLATE: &str = include_str!("template.html");
@@ -61,6 +62,8 @@ pub fn render(
     proxies_txt: &str,
     alert: Option<Flash<'_>>,
     grafana_url: Option<&str>,
+    mode: RotationMode,
+    fallback_ms: u64,
 ) -> String {
     let total = entries.len();
     let alive = entries.iter().filter(|p| p.is_alive).count();
@@ -109,6 +112,29 @@ pub fn render(
         .replace("{{ALERT}}", &alert_box)
         .replace("{{ROWS}}", &rows)
         .replace("{{GRAFANA_URL}}", &html_escape(grafana_url.unwrap_or("")))
+        .replace("{{MODE}}", mode.as_str())
+        .replace("{{MODE_RR_PRESSED}}", pressed(mode == RotationMode::RoundRobin))
+        .replace("{{MODE_FB_PRESSED}}", pressed(mode == RotationMode::Fallback))
+        .replace("{{MODE_DESC}}", &mode_desc(mode, fallback_ms))
+        .replace("{{FALLBACK_MS}}", &fallback_ms.to_string())
+}
+
+fn pressed(on: bool) -> &'static str {
+    if on { "true" } else { "false" }
+}
+
+/// Indonesian fallback text for the mode description; the client re-renders
+/// it in the active language.
+fn mode_desc(mode: RotationMode, fallback_ms: u64) -> String {
+    match mode {
+        RotationMode::RoundRobin => {
+            "Setiap request bergiliran memakai proxy hidup berikutnya.".to_string()
+        }
+        RotationMode::Fallback => format!(
+            "Selalu mulai dari proxy hidup teratas; pindah ke proxy berikutnya bila tidak merespons dalam {} ms.",
+            fallback_ms
+        ),
+    }
 }
 
 /// Renders the login page. `show_error` fills the reserved notice slot with
@@ -192,6 +218,7 @@ fn build_rows(entries: &[ProxyEntry], proxies_txt: &str) -> String {
   <td><span class="status {status_class}"><span class="status-dot"></span><span class="status-text">{status_label}</span></span></td>
   <td class="col-fail"><span class="{fail_class}">{fail_count}</span></td>
   <td class="col-act">
+    <button type="button" class="icon-btn test-btn" title="Tes proxy" data-i18n-title="row.test" aria-label="Tes {addr}" onclick="testRowProxy(this)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/></svg></button>
     <button type="button" class="icon-btn" title="Salin proxy" aria-label="Salin {addr}" onclick="copyRowProxy(this)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button>
     <button type="button" class="icon-btn danger" title="Hapus proxy" aria-label="Hapus {addr}" onclick="deleteRowProxy(this)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.5 8h7l.5-8M6.5 7v3.5M9.5 7v3.5"/></svg></button>
   </td>

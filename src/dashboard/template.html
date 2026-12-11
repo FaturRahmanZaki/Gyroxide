@@ -68,22 +68,22 @@
     <section class="stats" aria-label="Ringkasan proxy">
       <div class="stat">
         <span class="stat-label" data-i18n="stats.total">Total</span>
-        <span class="stat-value">{{TOTAL}}</span>
+        <span class="stat-value" id="statTotal">{{TOTAL}}</span>
         <span class="stat-note" data-i18n="stats.totalNote">proxy terdaftar</span>
       </div>
       <div class="stat">
         <span class="stat-label" data-i18n="stats.alive">Alive</span>
-        <span class="stat-value good">{{ALIVE}}</span>
+        <span class="stat-value good" id="statAlive">{{ALIVE}}</span>
         <span class="stat-note" data-i18n="stats.aliveNote">siap dipakai</span>
       </div>
       <div class="stat">
         <span class="stat-label" data-i18n="stats.dead">Dead</span>
-        <span class="stat-value bad">{{DEAD}}</span>
+        <span class="stat-value bad" id="statDead">{{DEAD}}</span>
         <span class="stat-note" data-i18n="stats.deadNote">perlu pemeriksaan</span>
       </div>
       <div class="stat">
         <span class="stat-label" data-i18n="stats.availability">Ketersediaan</span>
-        <span class="stat-value">{{AVAILABILITY}}</span>
+        <span class="stat-value" id="statAvailability">{{AVAILABILITY}}</span>
         <span class="stat-note" data-i18n="stats.availabilityNote">dari total proxy</span>
       </div>
     </section>
@@ -94,11 +94,29 @@
           <h2 class="panel-title" data-i18n="panel.title">Daftar proxy</h2>
           <p class="panel-desc" data-i18n="panel.desc">Endpoint upstream yang dipakai untuk rotasi permintaan.</p>
         </div>
-        <button type="button" id="toggleBulkBtn" class="btn btn-secondary" aria-expanded="false" aria-controls="bulkSection" onclick="toggleBulkEditor()">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3"/><path d="M2.5 10v3.5h11V10"/></svg>
-          <span id="toggleBulkLabel">Unggah massal</span>
-        </button>
+        <div class="panel-actions">
+          <button type="button" id="listTestBtn" class="btn btn-secondary" onclick="testAllListed()">
+            <span class="spinner" aria-hidden="true"></span>
+            <svg class="btn-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/></svg>
+            <span id="listTestLabel" data-i18n="list.testAll">Tes semua</span>
+          </button>
+          <button type="button" id="toggleBulkBtn" class="btn btn-secondary" aria-expanded="false" aria-controls="bulkSection" onclick="toggleBulkEditor()">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3"/><path d="M2.5 10v3.5h11V10"/></svg>
+            <span id="toggleBulkLabel">Unggah massal</span>
+          </button>
+        </div>
       </div>
+
+      <form class="mode-bar" method="POST" action="/admin/settings">
+        <div class="mode-text">
+          <span class="mode-label" data-i18n="mode.label">Mode rotasi</span>
+          <span class="mode-desc" id="modeDesc" data-mode="{{MODE}}" data-fallback-ms="{{FALLBACK_MS}}">{{MODE_DESC}}</span>
+        </div>
+        <div class="seg" role="group" aria-label="Mode rotasi" data-i18n-aria-label="mode.label">
+          <button type="submit" name="mode" value="round_robin" class="seg-btn" aria-pressed="{{MODE_RR_PRESSED}}">Round robin</button>
+          <button type="submit" name="mode" value="fallback" class="seg-btn" aria-pressed="{{MODE_FB_PRESSED}}">Fallback</button>
+        </div>
+      </form>
 
       <div class="toolbar">
         <label class="search">
@@ -125,6 +143,7 @@
         <span><strong id="selectedCountText">0</strong> <span data-i18n="selection.countLabel">proxy dipilih</span></span>
         <div class="selection-actions">
           <button type="button" class="btn btn-ghost" data-i18n="selection.selectAll" onclick="selectAllFiltered()">Pilih semua hasil</button>
+          <button type="button" class="btn btn-ghost" data-i18n="selection.test" onclick="testSelectedProxies()">Tes</button>
           <button type="button" class="btn btn-ghost" data-i18n="selection.copy" onclick="copySelectedProxies()">Salin</button>
           <button type="button" class="btn btn-ghost" data-i18n="selection.export" onclick="exportSelectedProxies()">Ekspor .txt</button>
           <button type="button" class="btn btn-danger-ghost" data-i18n="selection.delete" onclick="deleteSelectedProxies()">Hapus</button>
@@ -178,6 +197,7 @@
         <div class="tabs" role="tablist">
           <button type="button" id="tabUploadBtn" class="tab active" role="tab" aria-selected="true" aria-controls="bulkUploadPane" data-i18n="tabs.bulk" onclick="switchBulkTab('upload')">Unggah massal</button>
           <button type="button" id="tabRawBtn" class="tab" role="tab" aria-selected="false" aria-controls="bulkRawPane" data-i18n="tabs.raw" onclick="switchBulkTab('raw')">Editor mentah</button>
+          <button type="button" id="tabTestBtn" class="tab" role="tab" aria-selected="false" aria-controls="bulkTestPane" data-i18n="tabs.test" onclick="switchBulkTab('test')">Tes proxy</button>
         </div>
 
         <div id="bulkUploadPane" class="tab-pane" role="tabpanel" aria-labelledby="tabUploadBtn">
@@ -198,6 +218,43 @@
           <div class="pane-actions">
             <span class="pane-note" data-i18n="raw.note">Gunakan hanya jika Anda perlu mengganti daftar secara keseluruhan.</span>
             <button type="button" class="btn btn-danger" data-i18n="raw.submit" onclick="submitRawEditor()">Simpan dan timpa</button>
+          </div>
+        </div>
+
+        <div id="bulkTestPane" class="tab-pane" role="tabpanel" aria-labelledby="tabTestBtn" hidden>
+          <p class="hint" data-i18n-html="test.hint">Satu proxy per baris, format sama dengan unggah massal. Proxy dites lewat server Gyroxide ke URL health check. Proxy yang sudah ada di daftar ikut diperbarui statusnya; proxy baru tidak ditambahkan otomatis.</p>
+          <textarea id="testInput" spellcheck="false" placeholder="192.168.1.1:8080:user:pass&#10;socks5://user:pass@192.168.1.2:1080" aria-label="Proxy yang akan dites" data-i18n-aria-label="test.label"></textarea>
+          <div class="pane-actions">
+            <button type="button" class="btn btn-secondary" data-i18n="test.fill" onclick="fillTestFromList()">Isi dari daftar</button>
+            <button type="button" id="testRunBtn" class="btn btn-primary" onclick="runBulkTest()">
+              <span class="spinner" aria-hidden="true"></span>
+              <span id="testRunLabel" data-i18n="test.run">Tes semua</span>
+            </button>
+          </div>
+
+          <div id="testResults" class="test-results" hidden>
+            <div class="test-summary">
+              <span id="testSummary" aria-live="polite"></span>
+              <div class="selection-actions">
+                <button type="button" class="btn btn-ghost" data-i18n="test.copyPassed" onclick="copyPassedProxies()">Salin yang lolos</button>
+                <button type="button" class="btn btn-ghost" data-i18n="test.addPassed" onclick="addPassedProxies()">Tambahkan yang lolos ke daftar</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="test-table">
+                <thead>
+                  <tr>
+                    <th class="col-num" data-i18n="th.no">No.</th>
+                    <th data-i18n="test.th.proxy">Proxy</th>
+                    <th data-i18n="th.status">Status</th>
+                    <th data-i18n="test.th.latency">Latensi</th>
+                    <th data-i18n="test.th.ip">IP keluar</th>
+                    <th data-i18n="test.th.detail">Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody id="testResultBody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 

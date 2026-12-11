@@ -16,6 +16,7 @@ use std::{
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
+use crate::config::RotationMode;
 use crate::dashboard::{self, AlertKind, Flash};
 use crate::proxy_manager::{ProxyEntry, ProxyManager, ProxyType};
 
@@ -71,6 +72,9 @@ pub struct Metrics {
     pub proxies_dead: Gauge,
     pub proxy_failures_total: CounterVec,
     pub proxy_up: GaugeVec,
+    pub rotation_mode: GaugeVec,
+    pub fallback_total: CounterVec,
+    pub proxy_requests_total: CounterVec,
 }
 
 impl Metrics {
@@ -113,6 +117,24 @@ impl Metrics {
             &["address", "protocol"]
         )?;
 
+        let rotation_mode = register_gauge_vec!(
+            "gyroxide_rotation_mode",
+            "Active rotation mode (1 = active, 0 = inactive)",
+            &["mode"]
+        )?;
+
+        let fallback_total = register_counter_vec!(
+            "gyroxide_fallback_total",
+            "Requests that moved on from a failed proxy to the next one",
+            &["mode", "reason"]
+        )?;
+
+        let proxy_requests_total = register_counter_vec!(
+            "gyroxide_proxy_requests_total",
+            "Successful requests served per upstream proxy",
+            &["address"]
+        )?;
+
         Ok(Self {
             requests_total,
             request_duration_seconds,
@@ -121,7 +143,18 @@ impl Metrics {
             proxies_dead,
             proxy_failures_total,
             proxy_up,
+            rotation_mode,
+            fallback_total,
+            proxy_requests_total,
         })
+    }
+
+    pub fn set_rotation_mode(&self, mode: RotationMode) {
+        for m in RotationMode::ALL {
+            self.rotation_mode
+                .with_label_values(&[m.as_str()])
+                .set(if m == mode { 1.0 } else { 0.0 });
+        }
     }
 
     pub fn update_proxy_stats(&self, proxies: &[ProxyEntry]) {
@@ -302,9 +335,9 @@ async fn handle_web_request(
                 args: &arg_refs,
                 message: &fc.message,
             };
-            dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref())
+            dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms)
         } else {
-            dashboard::render(&entries, &proxy_text, None, config.grafana_url.as_deref())
+            dashboard::render(&entries, &proxy_text, None, config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms)
         };
 
         let mut builder = Response::builder()
@@ -321,6 +354,81 @@ async fn handle_web_request(
         }
 
         return Ok(builder.body(Full::new(Bytes::from(html))).unwrap());
+    }
+
+    // Proxy test for the dashboard page. Same session as the dashboard; the
+    // test has to run here because a browser cannot route a request through
+    // an arbitrary proxy.
+    if method == Method::POST && path == "/admin/test" {
+        let body = match req.into_body().collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(e) => {
+                return Ok(Response::builder()
+                    .status(StatusCode::BAD_REQUEST)
+                    .body(Full::new(Bytes::from(format!("Body error: {}", e))))
+                    .unwrap());
+            }
+        };
+        let text = String::from_utf8_lossy(&body);
+        let (results, truncated) = pm.test_proxies_from_text(&text).await;
+        let entries = pm.get_proxy_entries().await;
+        m.update_proxy_stats(&entries);
+
+        let json = serde_json::json!({
+            "results": results,
+            "truncated": truncated,
+            "limit": crate::proxy_manager::MAX_TEST_LINES,
+        });
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "application/json")
+            .header("Cache-Control", "no-store")
+            .body(Full::new(Bytes::from(json.to_string())))
+            .unwrap());
+    }
+
+    // Rotation mode switch from the dashboard: a plain form post that comes
+    // back to /admin with a flash message, like the proxy list forms.
+    if method == Method::POST && path == "/admin/settings" {
+        let body = req.into_body().collect().await.map(|c| c.to_bytes()).unwrap_or_default();
+        let form = parse_form(&String::from_utf8_lossy(&body));
+        let requested = form
+            .iter()
+            .find(|(k, _)| k == "mode")
+            .and_then(|(_, v)| RotationMode::parse(v));
+
+        let flash = match requested {
+            Some(mode) => match pm.set_rotation_mode(mode).await {
+                Ok(()) => {
+                    m.set_rotation_mode(mode);
+                    FlashCookie {
+                        kind: "success".to_string(),
+                        key: "alert.modeOk".to_string(),
+                        args: vec![mode.label().to_string()],
+                        message: format!("Mode rotasi diganti ke {}.", mode.label()),
+                    }
+                }
+                Err(e) => FlashCookie {
+                    kind: "error".to_string(),
+                    key: "alert.modeErr".to_string(),
+                    args: vec![e.to_string()],
+                    message: format!("Gagal menyimpan mode rotasi: {}", e),
+                },
+            },
+            None => FlashCookie {
+                kind: "error".to_string(),
+                key: "alert.modeErr".to_string(),
+                args: vec!["unknown mode".to_string()],
+                message: "Gagal menyimpan mode rotasi: mode tidak dikenal".to_string(),
+            },
+        };
+        let cookie = encode_flash_cookie(&flash).map(|encoded| {
+            format!(
+                "{}={}; Path=/admin; Max-Age=30; HttpOnly; SameSite=Lax",
+                FLASH_COOKIE, encoded
+            )
+        });
+        return Ok(redirect("/admin", cookie));
     }
 
     if method == Method::POST && (path == "/admin" || path == "/api/proxies") {
@@ -424,7 +532,7 @@ async fn handle_web_request(
             args: &arg_refs,
             message: &message,
         };
-        let html = dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref());
+        let html = dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms);
 
         return Ok(Response::builder()
             .status(StatusCode::OK)

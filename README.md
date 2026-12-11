@@ -113,7 +113,26 @@ MAX_FAILURES=3
 
 # Block requests targeting private/internal IP addresses (Anti-SSRF)
 BLOCK_PRIVATE_IPS=true
+
+# Starting rotation mode: round_robin or fallback
+# (a mode picked in the dashboard is saved to settings.json and wins over this)
+ROTATION_MODE=round_robin
+
+# Fallback mode: how long (ms) a proxy gets to connect/handshake
+# before the request moves on to the next proxy
+FALLBACK_TIMEOUT_MS=1000
 ```
+
+### Rotation Modes
+
+Pick the mode in the dashboard (**Rotation mode** bar above the proxy list). It applies immediately, no restart needed, and is saved to `settings.json` next to the proxy file (`./data/settings.json` with Docker Compose).
+
+| Mode | How a request picks its proxy |
+|------|-------------------------------|
+| **Round robin** (default) | Each request takes the next alive proxy in turn. A failed attempt retries on the next proxy, each with the full `REQUEST_TIMEOUT_SECS`. |
+| **Fallback** | Each request starts at the **first alive proxy in list order**. If that proxy does not connect/handshake within `FALLBACK_TIMEOUT_MS` (default 1 s), the request moves on to the next proxy in the list. Order `proxies.txt` by priority. |
+
+The fallback timeout covers reaching the proxy and its handshake (TCP connect, the HTTP `CONNECT` reply, SOCKS5 negotiation), not the whole request, so a slow target site behind a healthy proxy is not mistaken for a dead proxy. For HTTPS traffic (tunnelled with `CONNECT`) that includes the proxy's answer; for plain-HTTP forwarding through an HTTP proxy it covers the TCP connect to the proxy. Proxies that keep failing are marked dead as usual and skipped.
 
 ---
 
@@ -130,6 +149,8 @@ Dashboard Highlights:
 - **Search, Filter & Pagination**: Filter by protocol, status, or search query with configurable page sizes.
 - **Quick Add & Bulk Upload**: Add proxies individually or paste bulk proxy lists with automatic deduplication.
 - **Raw Editor**: View and update the underlying `proxies.txt` file directly.
+- **Rotation Mode**: Switch between *Round robin* and *Fallback* (see [Rotation Modes](#rotation-modes)).
+- **Proxy Test**: Test one proxy with the ⚡ button on its row, or many at once in the *Test proxies* tab (one per line, same format as `proxies.txt`, up to 500 lines). Each proxy is tested from the Gyroxide server against `HEALTH_CHECK_URL` and shows pass/fail, latency, exit IP and the error. Proxies already in the list get their alive/dead status updated; passed ones can be copied or added to the list in one click.
 - **Batch Actions**: Select multiple proxies to copy, export to `.txt`, or batch delete.
 - **Instant Save & Reload**: Updates the proxy list in-memory immediately without restarting the server!
 
@@ -164,7 +185,7 @@ scrape_configs:
 
 ### 3. Grafana Dashboard Template:
 
-A ready-made dashboard template is bundled in the repo at **`grafana/gyroxide-dashboard.json`**. It includes 16 panels: proxy alive/dead/total stats, alive-ratio gauge, uptime, request rate, per-proxy status timeline & table (with a `$proxy` filter variable), latency percentiles (p50/p95/p99), and process CPU / memory / FDs / threads.
+A ready-made dashboard template is bundled in the repo at **`grafana/gyroxide-dashboard.json`**. It includes 19 panels: proxy alive/dead/total stats, alive-ratio gauge, uptime, active rotation mode, fallbacks (requests moved to the next proxy, by mode and reason), traffic per proxy, request rate, per-proxy status timeline & table (with a `$proxy` filter variable), latency percentiles (p50/p95/p99), and process CPU / memory / FDs / threads.
 
 **Option A — Manual import (easiest):**
 1. Open Grafana → **Dashboards → Import**.

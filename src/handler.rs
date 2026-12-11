@@ -11,6 +11,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 
+use crate::config::RotationMode;
 use crate::metrics::Metrics;
 use crate::proxy_manager::{ProxyEntry, ProxyManager, ProxyType};
 
@@ -21,7 +22,9 @@ pub type BoxResponse = Response<BoxBody<Bytes, hyper::Error>>;
 /// through a healthy proxy must not get that proxy marked dead.
 #[derive(Debug)]
 enum UpstreamError {
-    /// The proxy could not be reached, did not answer, or timed out.
+    /// The proxy did not connect or answer within the connect timeout.
+    ProxyTimeout(String),
+    /// The proxy could not be reached or broke off the connection.
     ProxyUnavailable(String),
     /// The proxy is reachable; the failure is on the target side (or ambiguous).
     RequestFailed(String),
@@ -29,18 +32,49 @@ enum UpstreamError {
 
 impl UpstreamError {
     fn is_proxy_unavailable(&self) -> bool {
-        matches!(self, UpstreamError::ProxyUnavailable(_))
+        matches!(self, UpstreamError::ProxyTimeout(_) | UpstreamError::ProxyUnavailable(_))
+    }
+
+    fn fallback_reason(&self) -> &'static str {
+        match self {
+            UpstreamError::ProxyTimeout(_) => "timeout",
+            _ => "error",
+        }
     }
 }
 
 impl std::fmt::Display for UpstreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UpstreamError::ProxyUnavailable(msg) | UpstreamError::RequestFailed(msg) => {
-                write!(f, "{}", msg)
-            }
+            UpstreamError::ProxyTimeout(msg)
+            | UpstreamError::ProxyUnavailable(msg)
+            | UpstreamError::RequestFailed(msg) => write!(f, "{}", msg),
         }
     }
+}
+
+/// Time limits for one attempt through one proxy.
+#[derive(Debug, Clone, Copy)]
+struct Timeouts {
+    /// Reaching the proxy and finishing its handshake (TCP connect, HTTP
+    /// CONNECT reply, SOCKS5 negotiation). In fallback mode this is the short
+    /// fallback timeout, so an unresponsive proxy is skipped quickly.
+    connect: Duration,
+    /// The whole request, so a slow target behind a healthy proxy is not
+    /// mistaken for a dead proxy.
+    total: Duration,
+}
+
+/// Counts a request moving on from a failed proxy to the next one in its plan.
+fn record_fallback(metrics: &Metrics, mode: RotationMode, err: &UpstreamError) {
+    metrics
+        .fallback_total
+        .with_label_values(&[mode.as_str(), err.fallback_reason()])
+        .inc();
+}
+
+fn proxy_address(proxy: &ProxyEntry) -> String {
+    format!("{}:{}", proxy.host, proxy.port)
 }
 
 pub async fn handle_request(
@@ -52,11 +86,16 @@ pub async fn handle_request(
     let start = Instant::now();
     let method = req.method().clone();
     let uri = req.uri().clone();
-    let timeout = Duration::from_secs(proxy_manager.config.request_timeout_secs);
-    let total_proxies = proxy_manager.total_count().await;
-    let max_attempts = if total_proxies > 0 { total_proxies } else { 1 };
-
     let config = &proxy_manager.config;
+    let mode = proxy_manager.rotation_mode().await;
+    let total_timeout = Duration::from_secs(config.request_timeout_secs);
+    let timeouts = Timeouts {
+        total: total_timeout,
+        connect: match mode {
+            RotationMode::RoundRobin => total_timeout,
+            RotationMode::Fallback => Duration::from_millis(config.fallback_timeout_ms).min(total_timeout),
+        },
+    };
 
     if let (Some(expected_user), Some(expected_pass)) = (&config.auth_username, &config.auth_password) {
         if !validate_proxy_auth(req.headers(), expected_user, expected_pass) {
@@ -79,7 +118,7 @@ pub async fn handle_request(
             warn!(client = %peer_addr, target = %authority, "Blocked request to private/internal network");
             return Ok(error_response(StatusCode::FORBIDDEN, "Forbidden: private network access blocked"));
         }
-        return handle_connect(req, proxy_manager, metrics, peer_addr, timeout, max_attempts, start).await;
+        return handle_connect(req, proxy_manager, metrics, peer_addr, mode, timeouts, start).await;
     }
 
     if config.block_private_ips {
@@ -103,15 +142,18 @@ pub async fn handle_request(
 
     let mut last_err = String::from("no proxies available");
 
-    for attempt in 0..max_attempts {
-        let proxy = match proxy_manager.next_proxy().await {
-            Some(p) => p,
-            None => break,
-        };
+    let plan = proxy_manager.proxy_plan().await;
+    let max_attempts = plan.len();
+
+    for (attempt, proxy) in plan.into_iter().enumerate() {
         let proxy_url = proxy.url.clone();
 
-        match forward_http(&parts, body_bytes.clone(), &proxy, timeout).await {
+        match forward_http(&parts, body_bytes.clone(), &proxy, timeouts).await {
             Ok(response) => {
+                metrics
+                    .proxy_requests_total
+                    .with_label_values(&[&proxy_address(&proxy)])
+                    .inc();
                 let status_str = response.status().as_u16().to_string();
                 let elapsed_sec = start.elapsed().as_secs_f64();
                 metrics
@@ -147,6 +189,9 @@ pub async fn handle_request(
                 if e.is_proxy_unavailable() {
                     proxy_manager.mark_dead(&proxy_url).await;
                 }
+                if attempt + 1 < max_attempts {
+                    record_fallback(&metrics, mode, &e);
+                }
             }
         }
     }
@@ -164,8 +209,8 @@ async fn handle_connect(
     proxy_manager: Arc<ProxyManager>,
     metrics: Arc<Metrics>,
     peer_addr: SocketAddr,
-    timeout: Duration,
-    max_attempts: usize,
+    mode: RotationMode,
+    timeouts: Timeouts,
     start: Instant,
 ) -> Result<BoxResponse> {
     let host_port = req
@@ -176,15 +221,18 @@ async fn handle_connect(
 
     let mut last_err = String::from("no proxies available");
 
-    for attempt in 0..max_attempts {
-        let proxy = match proxy_manager.next_proxy().await {
-            Some(p) => p,
-            None => break,
-        };
+    let plan = proxy_manager.proxy_plan().await;
+    let max_attempts = plan.len();
+
+    for (attempt, proxy) in plan.into_iter().enumerate() {
         let proxy_url = proxy.url.clone();
 
-        match connect_upstream(&proxy, &host_port, timeout).await {
+        match connect_upstream(&proxy, &host_port, timeouts).await {
             Ok(upstream) => {
+                metrics
+                    .proxy_requests_total
+                    .with_label_values(&[&proxy_address(&proxy)])
+                    .inc();
                 let elapsed_sec = start.elapsed().as_secs_f64();
                 metrics
                     .requests_total
@@ -237,6 +285,9 @@ async fn handle_connect(
                 if e.is_proxy_unavailable() {
                     proxy_manager.mark_dead(&proxy_url).await;
                 }
+                if attempt + 1 < max_attempts {
+                    record_fallback(&metrics, mode, &e);
+                }
             }
         }
     }
@@ -252,7 +303,8 @@ async fn handle_connect(
     ))
 }
 
-async fn connect_upstream(proxy: &ProxyEntry, target: &str, timeout: Duration) -> Result<TcpStream, UpstreamError> {
+async fn connect_upstream(proxy: &ProxyEntry, target: &str, timeouts: Timeouts) -> Result<TcpStream, UpstreamError> {
+    let timeout = timeouts.connect;
     match proxy.proxy_type {
         ProxyType::Http => connect_via_http_proxy(proxy, target, timeout).await,
         ProxyType::Socks5 => connect_via_socks5(proxy, target, timeout).await,
@@ -268,7 +320,7 @@ async fn connect_via_http_proxy(
 
     let mut stream = tokio::time::timeout(timeout, TcpStream::connect(&addr))
         .await
-        .map_err(|_| UpstreamError::ProxyUnavailable(format!("connection to proxy {} timed out", addr)))?
+        .map_err(|_| UpstreamError::ProxyTimeout(format!("connection to proxy {} timed out", addr)))?
         .map_err(|e| UpstreamError::ProxyUnavailable(format!("cannot reach proxy {}: {}", addr, e)))?;
 
     let mut req = format!(
@@ -290,7 +342,7 @@ async fn connect_via_http_proxy(
         Ok::<_, std::io::Error>(String::from_utf8_lossy(&buf[..n]).to_string())
     })
     .await
-    .map_err(|_| UpstreamError::ProxyUnavailable(format!("proxy {} timed out during CONNECT", addr)))?
+    .map_err(|_| UpstreamError::ProxyTimeout(format!("proxy {} timed out during CONNECT", addr)))?
     .map_err(|e| UpstreamError::ProxyUnavailable(format!("proxy {} I/O error: {}", addr, e)))?;
 
     if resp.starts_with("HTTP/1.1 200") || resp.starts_with("HTTP/1.0 200") {
@@ -341,7 +393,7 @@ async fn connect_via_socks5(
     let stream = tokio::time::timeout(timeout, connect)
         .await
         .map_err(|_| {
-            UpstreamError::ProxyUnavailable(format!(
+            UpstreamError::ProxyTimeout(format!(
                 "proxy {} timed out during SOCKS5 handshake",
                 proxy_addr
             ))
@@ -367,7 +419,7 @@ async fn forward_http(
     parts: &hyper::http::request::Parts,
     body: Bytes,
     proxy: &ProxyEntry,
-    timeout: Duration,
+    timeouts: Timeouts,
 ) -> Result<BoxResponse, UpstreamError> {
     let reqwest_proxy = reqwest::Proxy::all(&proxy.url).map_err(|e| {
         UpstreamError::ProxyUnavailable(format!("invalid proxy URL '{}': {}", proxy.url, e))
@@ -375,7 +427,8 @@ async fn forward_http(
 
     let client = reqwest::Client::builder()
         .proxy(reqwest_proxy)
-        .timeout(timeout)
+        .connect_timeout(timeouts.connect)
+        .timeout(timeouts.total)
         .build()
         .map_err(|e| UpstreamError::ProxyUnavailable(format!("client build failed: {}", e)))?;
 
@@ -398,6 +451,11 @@ async fn forward_http(
 
     let resp = match builder.send().await {
         Ok(resp) => resp,
+        // A timeout while still connecting means the proxy did not answer in
+        // time; a timeout after that is the whole request running long.
+        Err(e) if e.is_connect() && e.is_timeout() => {
+            return Err(UpstreamError::ProxyTimeout(format!("request error: {}", e)))
+        }
         Err(e) if e.is_connect() || e.is_timeout() => {
             return Err(UpstreamError::ProxyUnavailable(format!("request error: {}", e)))
         }
