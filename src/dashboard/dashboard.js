@@ -131,7 +131,7 @@
       'test.summary': '{0} lolos · {1} gagal · dari {2} proxy',
       'test.truncated': 'Hanya {0} baris pertama yang dites.',
       'test.err.invalid': 'Format tidak valid',
-      'test.err.timeout': 'Timeout',
+      'test.err.timeout': 'Tidak merespons dalam batas waktu tes',
       'test.err.connect': 'Tidak bisa terhubung',
       'test.err.http': 'Respons tidak sukses',
       'test.err.other': 'Gagal',
@@ -304,7 +304,7 @@
       'test.summary': '{0} passed · {1} failed · of {2} proxies',
       'test.truncated': 'Only the first {0} lines were tested.',
       'test.err.invalid': 'Invalid format',
-      'test.err.timeout': 'Timeout',
+      'test.err.timeout': 'No response within the test time limit',
       'test.err.connect': 'Could not connect',
       'test.err.http': 'Unsuccessful response',
       'test.err.other': 'Failed',
@@ -933,26 +933,32 @@
     render(currentPage);
   }
 
-  /* Test one table row; resolves with the result, or null on a request error. */
-  function testRow(row) {
-    var btn = row.querySelector('.test-btn');
-    if (btn) { btn.classList.add('testing'); btn.disabled = true; }
-    return requestTest(row.dataset.raw || row.dataset.addr)
+  /* Test table rows in one request (the server tests them in parallel);
+     resolves with one result per row, or null on a request error. */
+  function testRows(rows) {
+    var btns = rows.map(function (row) { return row.querySelector('.test-btn'); });
+    btns.forEach(function (btn) { if (btn) { btn.classList.add('testing'); btn.disabled = true; } });
+    var text = rows.map(function (row) { return row.dataset.raw || row.dataset.addr; }).join('\n');
+    return requestTest(text)
       .then(function (data) {
-        var r = data.results && data.results[0];
-        if (!r) throw new Error('session');
-        applyResultsToRows([r], { quiet: true });
-        setRowNote(row, r);
-        return r;
+        var results = data.results || [];
+        if (results.length !== rows.length) throw new Error('session');
+        applyResultsToRows(results, { quiet: true });
+        rows.forEach(function (row, i) { setRowNote(row, results[i]); });
+        return results;
       })
       .then(null, function (e) {
         showToast(t('test.err.' + (e.message === 'network' ? 'network' : 'session')), true);
         return null;
       })
-      .then(function (r) {
-        if (btn) { btn.classList.remove('testing'); btn.disabled = false; }
-        return r;
+      .then(function (results) {
+        btns.forEach(function (btn) { if (btn) { btn.classList.remove('testing'); btn.disabled = false; } });
+        return results;
       });
+  }
+
+  function testRow(row) {
+    return testRows([row]).then(function (results) { return results && results[0]; });
   }
 
   /* Latency (or the error) next to the status, so a list test leaves a trace on each row. */
@@ -986,9 +992,13 @@
     });
   }
 
-  /* List test: rows are tested one request each, a few at a time, so every
-     row updates as soon as its own result is in. */
-  var LIST_TEST_CONCURRENCY = 4;
+  /* List test: rows are tested in parallel batches, so every
+     batch updates as soon as its results are in. Browsers open only ~6
+     connections to one server, so instead of one request per proxy the rows
+     go in batches: LIST_TEST_PARALLEL batches of LIST_TEST_BATCH proxies at
+     once, i.e. up to 50 proxies tested at the same time. */
+  var LIST_TEST_BATCH = 10;
+  var LIST_TEST_PARALLEL = 5;
   var listTest = null;
 
   function updateListTestButton() {
@@ -1018,12 +1028,11 @@
 
     function worker() {
       if (state.stopped || !state.queue.length) return Promise.resolve();
-      var row = state.queue.shift();
-      return testRow(row).then(function (r) {
-        state.done++;
-        if (!r) state.stopped = true; // server unreachable or session gone: one toast, not one per row
-        else if (r.ok) state.passed++;
-        else state.failed++;
+      var batch = state.queue.splice(0, LIST_TEST_BATCH);
+      return testRows(batch).then(function (results) {
+        if (!results) { state.stopped = true; return; } // one toast, not one per batch
+        state.done += results.length;
+        results.forEach(function (r) { if (r.ok) state.passed++; else state.failed++; });
         refreshStats();
         updateListTestButton();
         return worker();
@@ -1031,7 +1040,8 @@
     }
 
     var workers = [];
-    for (var i = 0; i < Math.min(LIST_TEST_CONCURRENCY, rows.length); i++) workers.push(worker());
+    var batches = Math.ceil(rows.length / LIST_TEST_BATCH);
+    for (var i = 0; i < Math.min(LIST_TEST_PARALLEL, batches); i++) workers.push(worker());
     Promise.all(workers).then(function () {
       listTest = null;
       updateListTestButton();

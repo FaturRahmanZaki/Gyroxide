@@ -18,6 +18,8 @@ use url::Url;
 use crate::config::{Config, RotationMode};
 
 const MAX_CONCURRENT_HEALTH_CHECKS: usize = 32;
+/// Proxies one dashboard test request checks at the same time.
+const MAX_CONCURRENT_TESTS: usize = 50;
 /// Most lines one dashboard test run may check, so a huge paste cannot tie
 /// the server up.
 pub const MAX_TEST_LINES: usize = 500;
@@ -318,9 +320,11 @@ impl ProxyManager {
         let truncated = lines.len() > MAX_TEST_LINES;
         lines.truncate(MAX_TEST_LINES);
 
-        let timeout = Duration::from_secs(self.config.request_timeout_secs.max(1));
+        // Dashboard tests get their own short limit: a proxy that has not
+        // answered within it counts as failed, so big lists finish quickly.
+        let timeout = Duration::from_secs(self.config.test_timeout_secs);
         let url = self.config.health_check_url.clone();
-        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_HEALTH_CHECKS));
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_TESTS));
         let count = lines.len();
 
         let mut set = tokio::task::JoinSet::new();

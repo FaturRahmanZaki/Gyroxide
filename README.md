@@ -150,7 +150,7 @@ Dashboard Highlights:
 - **Quick Add & Bulk Upload**: Add proxies individually or paste bulk proxy lists with automatic deduplication.
 - **Raw Editor**: View and update the underlying `proxies.txt` file directly.
 - **Rotation Mode**: Switch between *Round robin* and *Fallback* (see [Rotation Modes](#rotation-modes)).
-- **Proxy Test**: Test one proxy with the ⚡ button on its row, or many at once in the *Test proxies* tab (one per line, same format as `proxies.txt`, up to 500 lines). Each proxy is tested from the Gyroxide server against `HEALTH_CHECK_URL` and shows pass/fail, latency, exit IP and the error. Proxies already in the list get their alive/dead status updated; passed ones can be copied or added to the list in one click.
+- **Proxy Test**: Test one proxy with the ⚡ button on its row, or many at once in the *Test proxies* tab (one per line, same format as `proxies.txt`, up to 500 lines). *Test all* on the list tests up to 50 proxies at once (5 parallel batches of 10). A proxy that does not answer within `TEST_TIMEOUT_SECS` (default 5 s) counts as failed. Each proxy is tested from the Gyroxide server against `HEALTH_CHECK_URL` and shows pass/fail, latency, exit IP and the error. Proxies already in the list get their alive/dead status updated; passed ones can be copied or added to the list in one click.
 - **Batch Actions**: Select multiple proxies to copy, export to `.txt`, or batch delete.
 - **Instant Save & Reload**: Updates the proxy list in-memory immediately without restarting the server!
 

@@ -56,6 +56,8 @@ pub struct Config {
     /// In fallback mode, how long a proxy gets to connect/handshake before the
     /// request moves on to the next proxy.
     pub fallback_timeout_ms: u64,
+    /// Dashboard proxy test: a proxy slower than this counts as failed.
+    pub test_timeout_secs: u64,
 }
 
 impl Config {
@@ -133,6 +135,12 @@ impl Config {
             .filter(|ms| *ms > 0)
             .unwrap_or(1000);
 
+        let test_timeout_secs = env::var("TEST_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|secs| *secs > 0)
+            .unwrap_or(5);
+
         Ok(Self {
             port,
             metrics_port,
@@ -148,6 +156,7 @@ impl Config {
             grafana_url,
             rotation_mode,
             fallback_timeout_ms,
+            test_timeout_secs,
         })
     }
 }
