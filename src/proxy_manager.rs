@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -192,106 +193,61 @@ impl ProxyManager {
     }
 
     pub async fn get_raw_proxy_text(&self) -> String {
-        let p = std::path::Path::new(&self.config.proxy_file);
-        if p.is_dir() {
-            let direct_file = p.join("proxies.txt");
-            if direct_file.is_file() {
-                return fs::read_to_string(direct_file).await.unwrap_or_default();
-            }
-            let mut out = String::new();
-            if let Ok(mut entries) = fs::read_dir(p).await {
-                while let Ok(Some(entry)) = entries.next_entry().await {
-                    let entry_path = entry.path();
-                    if entry_path.is_file() {
-                        if let Ok(content) = fs::read_to_string(&entry_path).await {
-                            if !out.is_empty() {
-                                out.push('\n');
-                            }
-                            out.push_str(&content);
-                        }
-                    }
-                }
-            }
-            return out;
-        }
-
-        fs::read_to_string(&self.config.proxy_file)
-            .await
-            .unwrap_or_default()
+        let path = resolve_proxy_path(&self.config.proxy_file);
+        fs::read_to_string(&path).await.unwrap_or_default()
     }
 
+    /// Replace the whole proxy list. The file is written first; the in-memory
+    /// list only changes if the write succeeded, so disk and memory never drift
+    /// apart and a failed save is reported to the caller instead of being lost
+    /// on the next restart.
     pub async fn update_proxies_from_text(&self, text: &str) -> Result<usize> {
         let parsed: Vec<ProxyEntry> = text
             .lines()
             .filter_map(ProxyEntry::parse)
             .collect();
 
-        let p = std::path::Path::new(&self.config.proxy_file);
-        let target_file = if p.is_dir() {
-            p.join("proxies.txt")
-        } else {
-            p.to_path_buf()
-        };
-
-        if let Err(e) = fs::write(&target_file, text).await {
-            error!(
-                "Failed to write proxies to '{}' ({}). Proxy list lives in memory only and will be lost on restart.",
-                target_file.display(),
-                e
-            );
-        }
+        let path = resolve_proxy_path(&self.config.proxy_file);
+        let mut proxies = self.proxies.write().await;
+        write_proxy_file(&path, text).await?;
 
         let count = parsed.len();
-        {
-            let mut proxies = self.proxies.write().await;
-            *proxies = parsed;
-        }
-
+        *proxies = parsed;
         info!("Updated proxy list: {} proxies loaded", count);
         Ok(count)
     }
 
     pub async fn append_proxies_from_text(&self, text: &str) -> Result<(usize, usize)> {
-        let p = std::path::Path::new(&self.config.proxy_file);
-        let target_file = if p.is_dir() {
-            p.join("proxies.txt")
-        } else {
-            p.to_path_buf()
-        };
-
-        let mut existing_text = self.get_raw_proxy_text().await;
+        let path = resolve_proxy_path(&self.config.proxy_file);
         let mut proxies = self.proxies.write().await;
+        let mut existing_text = fs::read_to_string(&path).await.unwrap_or_default();
 
-        let mut added_count = 0;
+        let mut new_entries: Vec<ProxyEntry> = Vec::new();
         let mut to_append = String::new();
 
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(entry) = ProxyEntry::parse(trimmed) {
-                let exists = proxies.iter().any(|existing| {
-                    existing.host == entry.host && existing.port == entry.port
-                });
+                let exists = proxies
+                    .iter()
+                    .chain(new_entries.iter())
+                    .any(|existing| existing.host == entry.host && existing.port == entry.port);
                 if !exists {
-                    if !existing_text.ends_with('\n') && !existing_text.is_empty() && to_append.is_empty() {
-                        to_append.push('\n');
-                    }
                     to_append.push_str(trimmed);
                     to_append.push('\n');
-                    proxies.push(entry);
-                    added_count += 1;
+                    new_entries.push(entry);
                 }
             }
         }
 
+        let added_count = new_entries.len();
         if added_count > 0 {
-            existing_text.push_str(&to_append);
-            if let Err(e) = fs::write(&target_file, &existing_text).await {
-                error!(
-                    "Failed to write proxies to '{}' ({}). Appended proxies live in memory only and will be lost on restart.",
-                    target_file.display(),
-                    e
-                );
+            if !existing_text.is_empty() && !existing_text.ends_with('\n') {
+                existing_text.push('\n');
             }
+            existing_text.push_str(&to_append);
+            write_proxy_file(&path, &existing_text).await?;
+            proxies.extend(new_entries);
         }
 
         let total = proxies.len();
@@ -404,43 +360,83 @@ async fn check_proxy_health(
     (proxy, alive)
 }
 
-async fn load_proxies(path: &str) -> Result<Vec<ProxyEntry>> {
-    let p = std::path::Path::new(path);
+/// Resolve `PROXY_FILE` to the actual file to read and write.
+///
+/// `PROXY_FILE` is meant to point at a file. If it points at a directory (this
+/// happens when Docker bind-mounts a host path that did not exist: Docker
+/// creates a directory in its place), fall back to `<dir>/proxies.txt` so
+/// reads and writes still go to one well-defined file, and say so loudly.
+fn resolve_proxy_path(path: &str) -> PathBuf {
+    let p = Path::new(path);
     if p.is_dir() {
-        let mut proxies = Vec::new();
-        if let Ok(mut entries) = fs::read_dir(p).await {
-            while let Ok(Some(entry)) = entries.next_entry().await {
-                let entry_path = entry.path();
-                if entry_path.is_file() {
-                    if let Ok(content) = fs::read_to_string(&entry_path).await {
-                        for line in content.lines() {
-                            if let Some(entry) = ProxyEntry::parse(line) {
-                                proxies.push(entry);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if proxies.is_empty() {
-            warn!("Proxy directory '{}' contains no proxies or is empty", path);
-        }
-        return Ok(proxies);
+        p.join("proxies.txt")
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// Write the proxy file atomically (temp file + rename) so a crash mid-write
+/// never leaves a truncated list. If rename is not possible (e.g. the file
+/// itself is a single-file bind mount), fall back to an in-place write.
+async fn write_proxy_file(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).await.with_context(|| {
+            format!("cannot create directory '{}'", parent.display())
+        })?;
     }
 
-    let content = match fs::read_to_string(path).await {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+
+    let atomic = async {
+        fs::write(&tmp, content).await?;
+        fs::rename(&tmp, path).await
+    }
+    .await;
+
+    if let Err(e) = atomic {
+        let _ = fs::remove_file(&tmp).await;
+        warn!(
+            "Atomic write of '{}' failed ({}), writing in place",
+            path.display(),
+            e
+        );
+        fs::write(path, content).await.map_err(|e| {
+            error!("Failed to write proxies to '{}': {}", path.display(), e);
+            anyhow!("cannot write '{}': {}", path.display(), e)
+        })?;
+    }
+    Ok(())
+}
+
+async fn load_proxies(path: &str) -> Result<Vec<ProxyEntry>> {
+    if Path::new(path).is_dir() {
+        warn!(
+            "PROXY_FILE '{}' is a directory, not a file; using '{}/proxies.txt'. \
+             Point PROXY_FILE at a file (with Docker, mount a directory such as ./data \
+             and set PROXY_FILE=data/proxies.txt).",
+            path, path
+        );
+    }
+    let file = resolve_proxy_path(path);
+
+    let content = match fs::read_to_string(&file).await {
         Ok(c) => c,
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let example = concat!(
-                "http://1.2.3.4:8080\n",
-                "socks5://user:password@5.6.7.8:1080\n",
+                "# One proxy per line, e.g.:\n",
+                "# http://1.2.3.4:8080\n",
+                "# socks5://user:password@5.6.7.8:1080\n",
             );
-            if let Err(e) = fs::write(path, example).await {
-                warn!("Could not create example proxies file at '{}': {}", path, e);
-            } else {
-                info!("Created example proxies file at '{}'", path);
+            match write_proxy_file(&file, example).await {
+                Ok(()) => info!("Created example proxies file at '{}'", file.display()),
+                Err(e) => warn!("Could not create proxies file at '{}': {}", file.display(), e),
             }
             return Ok(vec![]);
+        }
+        Err(e) => {
+            return Err(anyhow!("cannot read proxies file '{}': {}", file.display(), e));
         }
     };
 

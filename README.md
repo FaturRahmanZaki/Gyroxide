@@ -34,7 +34,8 @@ Gyroxide/
 ├── docker-compose.yml    # Docker service definitions
 ├── grafana/
 │   └── gyroxide-dashboard.json # Ready-to-import Grafana dashboard template
-├── proxies.txt           # Upstream proxy list
+├── proxies.txt           # Upstream proxy list (native run)
+├── data/proxies.txt      # Upstream proxy list (Docker Compose, mounted at /app/data)
 ├── .env                  # Environment configuration
 ├── .env.example          # Environment template
 └── Cargo.toml            # Rust manifest and dependencies
@@ -43,6 +44,11 @@ Gyroxide/
 ---
 
 ## Proxy List Format (`proxies.txt`)
+
+> **Docker Compose:** the list lives in `./data/proxies.txt` on the host. Compose mounts the
+> `./data` *directory* (not the file) and sets `PROXY_FILE=data/proxies.txt`, so replacing or
+> recreating the file on the host is picked up correctly. If the file is missing, Gyroxide creates
+> an example one on first start.
 
 Place one proxy per line. Lines starting with `#` or empty lines are ignored automatically.
 
@@ -199,6 +205,19 @@ When deploying Gyroxide to a public VPS:
 ## Deployment & Running
 
 ### Using Docker Compose (Recommended):
+
+Put your proxy list in `./data/proxies.txt`:
+```bash
+mkdir -p data && cp proxies.txt data/proxies.txt   # or create it from scratch
+```
+
+> **Upgrading from the old single-file mount** (`./proxies.txt:/app/proxies.txt`): if `./proxies.txt`
+> on the host turned into a directory, move the real list out of it, then recreate the container:
+> ```bash
+> mkdir -p data
+> if [ -d proxies.txt ]; then cp proxies.txt/proxies.txt data/proxies.txt; else cp proxies.txt data/proxies.txt; fi
+> docker compose up -d --force-recreate
+> ```
 
 Build the image:
 ```bash

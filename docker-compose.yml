@@ -10,13 +10,17 @@ services:
       - "8080:8080"
       - "127.0.0.1:49153:49152"
     volumes:
-      - ./proxies.txt:/app/proxies.txt
+      # Mount a directory, not the single file: a single-file bind mount turns
+      # into a directory when the host file is missing, and keeps pointing at
+      # the old inode when the file is replaced on the host.
+      - ./data:/app/data
       - ./.env:/app/.env:ro
       - ./logs:/app/logs
     env_file:
       - .env
     environment:
       - RUST_LOG=info
+      - PROXY_FILE=data/proxies.txt
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:49152/metrics"]
       interval: 30s
