@@ -281,10 +281,76 @@ impl ProxyManager {
         let mut proxies = self.proxies.write().await;
         write_proxy_file(&path, text).await?;
 
+        // Keep the health state of proxies that are still in the list, so an
+        // edit or a delete does not revive every dead proxy.
+        let mut parsed = parsed;
+        for entry in parsed.iter_mut() {
+            if let Some(prev) = proxies
+                .iter()
+                .find(|p| p.host == entry.host && p.port == entry.port)
+            {
+                entry.is_alive = prev.is_alive;
+                entry.fail_count = prev.fail_count;
+                entry.health_fail_streak = prev.health_fail_streak;
+                entry.next_health_check = prev.next_health_check;
+            }
+        }
+
         let count = parsed.len();
         *proxies = parsed;
         info!("Updated proxy list: {} proxies loaded", count);
         Ok(count)
+    }
+
+    /// Remove the given lines (as the user wrote them) from the proxy file.
+    /// Each requested line removes one matching line. Returns (removed, total).
+    pub async fn delete_proxy_lines(&self, lines: &[String]) -> Result<(usize, usize)> {
+        let text = self.get_raw_proxy_text().await;
+        let mut pending: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let mut kept = String::with_capacity(text.len());
+        let mut removed = 0;
+        for line in text.lines() {
+            if let Some(pos) = pending.iter().position(|p| *p == line.trim()) {
+                pending.swap_remove(pos);
+                removed += 1;
+                continue;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        let total = self.update_proxies_from_text(&kept).await?;
+        Ok((removed, total))
+    }
+
+    /// Replace one line of the proxy file with another. Fails when `old` is
+    /// not in the file, `new` does not parse, or `new` points at a host:port
+    /// another line already uses.
+    pub async fn edit_proxy_line(&self, old: &str, new: &str) -> Result<usize> {
+        let old = old.trim();
+        let new = new.trim();
+        let new_entry = ProxyEntry::parse(new).ok_or_else(|| anyhow!("invalid proxy format"))?;
+
+        let text = self.get_raw_proxy_text().await;
+        let mut found = false;
+        let mut out = String::with_capacity(text.len() + new.len());
+        for line in text.lines() {
+            if !found && line.trim() == old {
+                found = true;
+                out.push_str(new);
+            } else {
+                if let Some(other) = ProxyEntry::parse(line) {
+                    if other.host == new_entry.host && other.port == new_entry.port {
+                        return Err(anyhow!("{}:{} is already in the list", other.host, other.port));
+                    }
+                }
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        if !found {
+            return Err(anyhow!("proxy not found in the list"));
+        }
+        self.update_proxies_from_text(&out).await
     }
 
     pub async fn append_proxies_from_text(&self, text: &str) -> Result<(usize, usize)> {

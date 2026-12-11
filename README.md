@@ -13,7 +13,7 @@
 - **Unlimited Failover Retry**: Automatically tries the next proxy in the list upon failure or timeout until a working proxy is found.
 - **Background Health Check & Auto Recovery**: Continuously probes ALL proxies by fetching `HEALTH_CHECK_URL` through each one; dead proxies are marked dead, revived ones rejoin rotation automatically.
 - **HTTPS Tunneling (CONNECT)**: Full transparent HTTP `CONNECT` method support for TLS/SSL HTTPS traffic.
-- **Mini Web Dashboard UI**: Edit, paste, and reload proxy lists directly from your browser (`/admin`) with secure Basic Authentication.
+- **Web Dashboard (Astro)**: A Monitoring page with an embedded Grafana dashboard, and a Proxy list page with add / edit / delete, bulk upload, and per-proxy or test-all checks (`/admin`), behind a login session.
 - **Prometheus & Grafana Ready**: Built-in `/metrics` endpoint to monitor traffic, response status codes, latencies, and proxy health in real-time.
 - **Hardened Security**: Features Proxy Authentication, Dashboard Auth, and Anti-SSRF protection (blocks requests targeting private/internal network IPs).
 
@@ -28,8 +28,13 @@ Gyroxide/
 │   ├── config.rs         # Environment configuration parser
 │   ├── proxy_manager.rs  # Rotation logic, health-check, & proxy list manager
 │   ├── handler.rs        # HTTP reverse forwarding & CONNECT tunneling
-│   ├── metrics.rs        # Prometheus exporter & Mini Web Dashboard
+│   ├── metrics.rs        # Prometheus exporter, dashboard login & JSON API
+│   ├── web.rs            # Serves the built dashboard (embedded into the binary)
 │   └── logger.rs         # Tracing subscriber & daily rolling file logger
+├── web/                  # Dashboard front end (Astro)
+│   ├── src/pages/        # login, admin (Monitoring), admin/proxies (Proxy list)
+│   └── src/lib/          # API client, i18n (ID/EN), UI helpers
+├── build.rs              # Creates web/dist if missing so cargo build always works
 ├── Dockerfile            # Multi-stage production Dockerfile
 ├── docker-compose.yml    # Docker service definitions
 ├── grafana/
@@ -136,23 +141,54 @@ The fallback timeout covers reaching the proxy and its handshake (TCP connect, t
 
 ---
 
-## 🖥️ Mini Web Dashboard (`/admin`)
+## 🖥️ Web Dashboard (`/admin`)
 
-Gyroxide includes a modern web dashboard for managing proxies without SSH terminal access.
+The dashboard is an [Astro](https://astro.build) site in `web/`. Its build output (`web/dist`) is embedded into the Gyroxide binary, so the server still ships as one file.
 
 - **URL (Docker Compose)**: `http://localhost:49153/admin` (or `http://YOUR_VPS_IP:49153/admin`)
 - **URL (Native / Binary)**: `http://localhost:49152/admin`
-- Enter the **Username** and **Password** configured in your `.env`.
+- Sign in with the `AUTH_USERNAME` / `AUTH_PASSWORD` from your `.env` (no login when both are empty).
 
-Dashboard Highlights:
-- **Real-time Stats**: View total, active (alive), and dead proxies.
-- **Search, Filter & Pagination**: Filter by protocol, status, or search query with configurable page sizes.
-- **Quick Add & Bulk Upload**: Add proxies individually or paste bulk proxy lists with automatic deduplication.
-- **Raw Editor**: View and update the underlying `proxies.txt` file directly.
-- **Rotation Mode**: Switch between *Round robin* and *Fallback* (see [Rotation Modes](#rotation-modes)).
-- **Proxy Test**: Test one proxy with the ⚡ button on its row, or many at once in the *Test proxies* tab (one per line, same format as `proxies.txt`, up to 500 lines). *Test all* on the list tests up to 50 proxies at once (5 parallel batches of 10). A proxy that does not answer within `TEST_TIMEOUT_SECS` (default 5 s) counts as failed. Each proxy is tested from the Gyroxide server against `HEALTH_CHECK_URL` and shows pass/fail, latency, exit IP and the error. Proxies already in the list get their alive/dead status updated; passed ones can be copied or added to the list in one click.
-- **Batch Actions**: Select multiple proxies to copy, export to `.txt`, or batch delete.
-- **Instant Save & Reload**: Updates the proxy list in-memory immediately without restarting the server!
+**Page 1 — Monitoring (`/admin`)**
+- Stat cards: total, alive, dead, availability, active rotation mode (refreshes every 10 s).
+- The Grafana dashboard from `GRAFANA_URL`, embedded in the page (kiosk mode, follows the dashboard theme), plus an *Open in Grafana* button. The URL can be overridden per browser with *Change URL*.
+- Health-check settings and the list of dead proxies.
+
+> Grafana refuses to be shown inside another page unless embedding is allowed. Set
+> `GF_SECURITY_ALLOW_EMBEDDING=true` on the Grafana server (and anonymous access or a login
+> cookie that works from the dashboard's origin). Otherwise use *Open in Grafana*.
+
+**Page 2 — Proxy list (`/admin/proxies`)**
+- Table with search, protocol/status filters, pagination and page size.
+- **CRUD**: *Add* one proxy, *Edit* (pencil icon) a line in place, *Delete* one or a selection. Edits and deletes keep the alive/dead state of the other proxies.
+- **Bulk upload**: paste or pick a `.txt` file. *Append* adds new proxies (host:port already listed is skipped); *Replace whole list* opens the current `proxies.txt` for editing and saves it as-is. *Test this list* checks the pasted proxies first, and *Keep passed only* drops the failures before saving.
+- **Testing**: ⚡ on a row tests one proxy; *Test all* tests the whole list (batches of 10, 5 at a time, with progress and *Cancel*); a selection can be tested too. Results show latency and exit IP, or the error. A proxy that does not answer within `TEST_TIMEOUT_SECS` (default 5 s) fails, and its alive/dead status is updated.
+- **Rotation mode** switch (see [Rotation Modes](#rotation-modes)).
+- Selection actions: copy, export to `.txt`, delete.
+- Indonesian / English and light / dark theme.
+
+### JSON API
+
+The dashboard uses these endpoints; with auth enabled they need the session cookie from `POST /admin/login` (`401` otherwise).
+
+| Method & path | Body | Does |
+|---|---|---|
+| `GET /api/state` | — | Stats, settings, proxy rows, raw `proxies.txt` |
+| `POST /api/proxies` | `{"text": "...", "mode": "append"\|"replace"}` (form `proxies=&mode=` or plain text also accepted) | Append (deduplicated) or replace the list |
+| `PUT /api/proxies` | `{"old": "<line>", "new": "<line>"}` | Edit one line |
+| `DELETE /api/proxies` | `{"lines": ["<line>", ...]}` | Delete lines |
+| `POST /api/test` | `{"text": "<one per line>"}` | Test up to 500 proxies |
+| `POST /api/settings` | `{"mode": "round_robin"\|"fallback"}` | Set rotation mode |
+
+### Developing the dashboard
+
+```bash
+cd web
+npm install
+npm run dev      # http://localhost:4321/admin — API calls go to http://localhost:49152
+                 # (another backend: GYROXIDE_URL=http://localhost:19153 npm run dev)
+npm run build    # writes web/dist; rebuild the binary afterwards to embed it
+```
 
 ---
 
@@ -225,7 +261,19 @@ When deploying Gyroxide to a public VPS:
 
 ## Deployment & Running
 
+### Native (cargo)
+
+Build the dashboard first, then the binary (the dashboard is embedded at compile time):
+```bash
+cd web && npm install && npm run build && cd ..
+cargo build --release
+./target/release/gyroxide
+```
+Without the `npm run build` step the binary still builds, but `/admin` answers "dashboard is not built".
+
 ### Using Docker Compose (Recommended):
+
+The Docker image builds the dashboard itself (Node stage), no local Node needed.
 
 Put your proxy list in `./data/proxies.txt`:
 ```bash

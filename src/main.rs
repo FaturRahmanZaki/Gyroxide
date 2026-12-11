@@ -7,11 +7,11 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 mod config;
-mod dashboard;
 mod handler;
 mod logger;
 mod metrics;
 mod proxy_manager;
+mod web;
 
 #[tokio::main]
 async fn main() -> Result<()> {

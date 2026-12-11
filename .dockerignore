@@ -1,3 +1,6 @@
 target/
 logs/
 *.log
+web/node_modules/
+web/dist/
+web/.astro/

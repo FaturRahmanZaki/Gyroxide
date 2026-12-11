@@ -17,11 +17,10 @@ use tokio::net::TcpListener;
 use tracing::{error, info, warn};
 
 use crate::config::RotationMode;
-use crate::dashboard::{self, AlertKind, Flash};
 use crate::proxy_manager::{ProxyEntry, ProxyManager, ProxyType};
+use crate::web;
 
 const SESSION_COOKIE: &str = "gyroxide_session";
-const FLASH_COOKIE: &str = "gyroxide_flash";
 const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// In-memory dashboard sessions. Logout works because the dashboard honors a
@@ -222,7 +221,6 @@ async fn handle_web_request(
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
-    let query = req.uri().query().map(str::to_owned);
     let session_cookie = session_from_headers(req.headers());
     let config = pm.config.clone();
 
@@ -249,26 +247,18 @@ async fn handle_web_request(
     }
 
     let auth_enabled = config.auth_username.is_some() && config.auth_password.is_some();
+    let is_get = method == Method::GET || method == Method::HEAD;
+
+    if is_get && web::is_public(&path) {
+        if !auth_enabled && path.starts_with("/login") {
+            return Ok(redirect("/admin", None));
+        }
+        return Ok(web::serve(&path).unwrap_or_else(|| missing_page()));
+    }
 
     if auth_enabled {
-        if (method == Method::GET || method == Method::HEAD) && path == "/login" {
-            let show_error = query
-                .as_deref()
-                .map(|q| q.split('&').any(|kv| kv == "error=1"))
-                .unwrap_or(false);
-            return Ok(html_response(dashboard::render_login(show_error)));
-        }
-
         if method == Method::POST && path == "/admin/login" {
-            let body = match req.into_body().collect().await {
-                Ok(collected) => collected.to_bytes(),
-                Err(e) => {
-                    return Ok(Response::builder()
-                        .status(StatusCode::BAD_REQUEST)
-                        .body(Full::new(Bytes::from(format!("Body error: {}", e))))
-                        .unwrap());
-                }
-            };
+            let body = read_body(req).await;
             let params = parse_form(&String::from_utf8_lossy(&body));
             let username = params.iter().find(|(k, _)| k == "username").map(|(_, v)| v.as_str());
             let password = params.iter().find(|(k, _)| k == "password").map(|(_, v)| v.as_str());
@@ -312,240 +302,266 @@ async fn handle_web_request(
             .map(|t| sessions.validate(t))
             .unwrap_or(false);
         if !authenticated {
+            if path.starts_with("/api/") {
+                return Ok(json_response(
+                    StatusCode::UNAUTHORIZED,
+                    serde_json::json!({ "error": "unauthorized" }),
+                ));
+            }
             return Ok(redirect("/login", None));
         }
+    } else if method == Method::GET && path == "/admin/logout" {
+        return Ok(redirect("/admin", None));
     }
 
-    if (method == Method::GET || method == Method::HEAD) && (path == "/" || path == "/admin") {
-        let entries = pm.get_proxy_entries().await;
-        let proxy_text = pm.get_raw_proxy_text().await;
-        let flash_cookie = cookie_from_headers(req.headers(), FLASH_COOKIE)
-            .and_then(|val| decode_flash_cookie(&val));
-        let has_flash_cookie = flash_cookie.is_some();
-        let html = if let Some(fc) = flash_cookie {
-            let kind = match fc.kind.as_str() {
-                "success" => AlertKind::Success,
-                "error" => AlertKind::Error,
-                _ => AlertKind::Info,
-            };
-            let arg_refs: Vec<&str> = fc.args.iter().map(String::as_str).collect();
-            let flash = Flash {
-                kind,
-                key: &fc.key,
-                args: &arg_refs,
-                message: &fc.message,
-            };
-            dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms)
-        } else {
-            dashboard::render(&entries, &proxy_text, None, config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms)
-        };
+    if path.starts_with("/api/") {
+        return Ok(handle_api(req, &path, &method, pm, m).await);
+    }
 
-        let mut builder = Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html; charset=utf-8");
-        if has_flash_cookie {
-            builder = builder.header(
-                "Set-Cookie",
-                format!(
-                    "{}=; Path=/admin; Max-Age=0; HttpOnly; SameSite=Lax",
-                    FLASH_COOKIE
-                ),
-            );
+    if is_get {
+        if path == "/" {
+            return Ok(redirect("/admin", None));
         }
-
-        return Ok(builder.body(Full::new(Bytes::from(html))).unwrap());
+        if path == "/admin" || path.starts_with("/admin/") {
+            return Ok(web::serve(&path).unwrap_or_else(|| missing_page()));
+        }
     }
 
-    // Proxy test for the dashboard page. Same session as the dashboard; the
-    // test has to run here because a browser cannot route a request through
-    // an arbitrary proxy.
-    if method == Method::POST && path == "/admin/test" {
-        let body = match req.into_body().collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(e) => {
-                return Ok(Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .body(Full::new(Bytes::from(format!("Body error: {}", e))))
-                    .unwrap());
-            }
-        };
-        let text = String::from_utf8_lossy(&body);
-        let (results, truncated) = pm.test_proxies_from_text(&text).await;
-        let entries = pm.get_proxy_entries().await;
-        m.update_proxy_stats(&entries);
+    Ok(not_found())
+}
 
-        let json = serde_json::json!({
-            "results": results,
-            "truncated": truncated,
-            "limit": crate::proxy_manager::MAX_TEST_LINES,
-        });
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "application/json")
-            .header("Cache-Control", "no-store")
-            .body(Full::new(Bytes::from(json.to_string())))
-            .unwrap());
-    }
+/// JSON API used by the dashboard. The caller has already passed the session
+/// check.
+async fn handle_api(
+    req: Request<Incoming>,
+    path: &str,
+    method: &Method,
+    pm: Arc<ProxyManager>,
+    m: Arc<Metrics>,
+) -> Response<Full<Bytes>> {
+    let config = pm.config.clone();
 
-    // Rotation mode switch from the dashboard: a plain form post that comes
-    // back to /admin with a flash message, like the proxy list forms.
-    if method == Method::POST && path == "/admin/settings" {
-        let body = req.into_body().collect().await.map(|c| c.to_bytes()).unwrap_or_default();
-        let form = parse_form(&String::from_utf8_lossy(&body));
-        let requested = form
-            .iter()
-            .find(|(k, _)| k == "mode")
-            .and_then(|(_, v)| RotationMode::parse(v));
-
-        let flash = match requested {
-            Some(mode) => match pm.set_rotation_mode(mode).await {
-                Ok(()) => {
-                    m.set_rotation_mode(mode);
-                    FlashCookie {
-                        kind: "success".to_string(),
-                        key: "alert.modeOk".to_string(),
-                        args: vec![mode.label().to_string()],
-                        message: format!("Mode rotasi diganti ke {}.", mode.label()),
-                    }
-                }
-                Err(e) => FlashCookie {
-                    kind: "error".to_string(),
-                    key: "alert.modeErr".to_string(),
-                    args: vec![e.to_string()],
-                    message: format!("Gagal menyimpan mode rotasi: {}", e),
-                },
-            },
-            None => FlashCookie {
-                kind: "error".to_string(),
-                key: "alert.modeErr".to_string(),
-                args: vec!["unknown mode".to_string()],
-                message: "Gagal menyimpan mode rotasi: mode tidak dikenal".to_string(),
-            },
-        };
-        let cookie = encode_flash_cookie(&flash).map(|encoded| {
-            format!(
-                "{}={}; Path=/admin; Max-Age=30; HttpOnly; SameSite=Lax",
-                FLASH_COOKIE, encoded
+    match (method.clone(), path) {
+        (Method::GET, "/api/state") => {
+            let entries = pm.get_proxy_entries().await;
+            let raw_text = pm.get_raw_proxy_text().await;
+            let alive = entries.iter().filter(|p| p.is_alive).count();
+            json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "stats": {
+                        "total": entries.len(),
+                        "alive": alive,
+                        "dead": entries.len() - alive,
+                    },
+                    "mode": pm.rotation_mode().await.as_str(),
+                    "fallbackMs": config.fallback_timeout_ms,
+                    "testTimeoutSecs": config.test_timeout_secs,
+                    "testLimit": crate::proxy_manager::MAX_TEST_LINES,
+                    "healthCheckUrl": config.health_check_url,
+                    "healthCheckIntervalSecs": config.health_check_interval_secs,
+                    "grafanaUrl": config.grafana_url,
+                    "authEnabled": config.auth_username.is_some() && config.auth_password.is_some(),
+                    "proxies": proxy_rows(&entries, &raw_text),
+                    "rawText": raw_text,
+                }),
             )
-        });
-        return Ok(redirect("/admin", cookie));
-    }
-
-    if method == Method::POST && (path == "/admin" || path == "/api/proxies") {
-        let body = match req.into_body().collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(e) => {
-                return Ok(Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .body(Full::new(Bytes::from(format!("Body error: {}", e))))
-                    .unwrap());
-            }
-        };
-
-        let raw_str = String::from_utf8_lossy(&body).to_string();
-        let (proxies_input, mode_input) = parse_form_params(&raw_str);
-        let mode = mode_input.unwrap_or_else(|| "append".to_string());
-        let new_content = proxies_input.unwrap_or(raw_str);
-
-        // `message` is the Indonesian fallback; `key` + `args` let the client
-        // re-render the same banner in whichever language the user picked.
-        let (message, kind, key, args): (String, AlertKind, &str, Vec<String>) =
-            if mode == "replace" {
-                match pm.update_proxies_from_text(&new_content).await {
-                    Ok(count) => {
-                        let entries = pm.get_proxy_entries().await;
-                        m.update_proxy_stats(&entries);
-                        (
-                            format!("Berhasil! {} proxy disimpan dan di-reload.", count),
-                            AlertKind::Success,
-                            "alert.replaceOk",
-                            vec![count.to_string()],
-                        )
-                    }
-                    Err(e) => (
-                        format!("Gagal memperbarui: {}", e),
-                        AlertKind::Error,
-                        "alert.replaceErr",
-                        vec![e.to_string()],
-                    ),
-                }
-            } else {
-                match pm.append_proxies_from_text(&new_content).await {
-                    Ok((added, total)) => {
-                        let entries = pm.get_proxy_entries().await;
-                        m.update_proxy_stats(&entries);
-                        if added > 0 {
-                            (
-                                format!(
-                                    "Berhasil menambahkan {} proxy baru! (Total sekarang: {} proxy)",
-                                    added, total
-                                ),
-                                AlertKind::Success,
-                                "alert.appendOk",
-                                vec![added.to_string(), total.to_string()],
-                            )
-                        } else {
-                            (
-                                format!("Tidak ada proxy baru yang ditambahkan (semua proxy sudah ada dalam daftar atau format tidak valid). Total: {} proxy", total),
-                                AlertKind::Info,
-                                "alert.appendNone",
-                                vec![total.to_string()],
-                            )
-                        }
-                    }
-                    Err(e) => (
-                        format!("Gagal menambahkan: {}", e),
-                        AlertKind::Error,
-                        "alert.appendErr",
-                        vec![e.to_string()],
-                    ),
-                }
-            };
-
-        if path == "/admin" {
-            let kind_str = match kind {
-                AlertKind::Success => "success",
-                AlertKind::Info => "info",
-                AlertKind::Error => "error",
-            };
-            let cookie = encode_flash_cookie(&FlashCookie {
-                kind: kind_str.to_string(),
-                key: key.to_string(),
-                args,
-                message,
-            })
-            .map(|encoded| {
-                format!(
-                    "{}={}; Path=/admin; Max-Age=30; HttpOnly; SameSite=Lax",
-                    FLASH_COOKIE, encoded
-                )
-            });
-            return Ok(redirect("/admin", cookie));
         }
 
-        let entries = pm.get_proxy_entries().await;
-        let proxy_text = pm.get_raw_proxy_text().await;
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let flash = Flash {
-            kind,
-            key,
-            args: &arg_refs,
-            message: &message,
-        };
-        let html = dashboard::render(&entries, &proxy_text, Some(flash), config.grafana_url.as_deref(), pm.rotation_mode().await, config.fallback_timeout_ms);
+        // Add (append, deduplicated) or replace the whole list. Accepts JSON
+        // `{"text": "...", "mode": "append"|"replace"}`, a form body with
+        // `proxies` and `mode`, or plain text (appended).
+        (Method::POST, "/api/proxies") => {
+            let body = read_body(req).await;
+            let raw = String::from_utf8_lossy(&body).to_string();
+            let (text, mode) = match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(v) if v.is_object() => (
+                    v["text"].as_str().unwrap_or("").to_string(),
+                    v["mode"].as_str().unwrap_or("append").to_string(),
+                ),
+                _ => {
+                    let (proxies, mode) = parse_form_params(&raw);
+                    (proxies.unwrap_or(raw), mode.unwrap_or_else(|| "append".to_string()))
+                }
+            };
 
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", "text/html; charset=utf-8")
-            .body(Full::new(Bytes::from(html)))
-            .unwrap());
+            let result = if mode == "replace" {
+                pm.update_proxies_from_text(&text)
+                    .await
+                    .map(|count| serde_json::json!({ "ok": true, "mode": "replace", "total": count }))
+            } else {
+                pm.append_proxies_from_text(&text).await.map(|(added, total)| {
+                    serde_json::json!({ "ok": true, "mode": "append", "added": added, "total": total })
+                })
+            };
+            refresh_stats(&pm, &m).await;
+            api_result(result)
+        }
+
+        (Method::PUT, "/api/proxies") => {
+            let v = read_json(req).await;
+            let old = v["old"].as_str().unwrap_or("");
+            let new = v["new"].as_str().unwrap_or("");
+            let result = pm
+                .edit_proxy_line(old, new)
+                .await
+                .map(|total| serde_json::json!({ "ok": true, "total": total }));
+            refresh_stats(&pm, &m).await;
+            api_result(result)
+        }
+
+        (Method::DELETE, "/api/proxies") => {
+            let v = read_json(req).await;
+            let lines: Vec<String> = v["lines"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            let result = pm.delete_proxy_lines(&lines).await.map(|(removed, total)| {
+                serde_json::json!({ "ok": true, "removed": removed, "total": total })
+            });
+            refresh_stats(&pm, &m).await;
+            api_result(result)
+        }
+
+        // Test proxies given one per line. Runs on the server because a
+        // browser cannot route a request through an arbitrary proxy.
+        (Method::POST, "/api/test") => {
+            let body = read_body(req).await;
+            let raw = String::from_utf8_lossy(&body).to_string();
+            let text = match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(v) if v.is_object() => v["text"].as_str().unwrap_or("").to_string(),
+                _ => raw,
+            };
+            let (results, truncated) = pm.test_proxies_from_text(&text).await;
+            refresh_stats(&pm, &m).await;
+            json_response(
+                StatusCode::OK,
+                serde_json::json!({
+                    "results": results,
+                    "truncated": truncated,
+                    "limit": crate::proxy_manager::MAX_TEST_LINES,
+                }),
+            )
+        }
+
+        (Method::POST, "/api/settings") => {
+            let v = read_json(req).await;
+            match v["mode"].as_str().and_then(RotationMode::parse) {
+                Some(mode) => {
+                    let result = pm.set_rotation_mode(mode).await.map(|()| {
+                        m.set_rotation_mode(mode);
+                        serde_json::json!({ "ok": true, "mode": mode.as_str() })
+                    });
+                    api_result(result)
+                }
+                None => json_response(
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({ "ok": false, "error": "unknown mode" }),
+                ),
+            }
+        }
+
+        _ => json_response(
+            StatusCode::NOT_FOUND,
+            serde_json::json!({ "ok": false, "error": "not found" }),
+        ),
     }
+}
 
-    Ok(Response::builder()
+/// One row per proxy, matched back to the raw line it came from so edit,
+/// copy and delete work on the exact text the user wrote.
+fn proxy_rows(entries: &[ProxyEntry], proxies_txt: &str) -> Vec<serde_json::Value> {
+    let lines: Vec<&str> = proxies_txt
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let mut used = vec![false; lines.len()];
+
+    entries
+        .iter()
+        .map(|entry| {
+            let host_port = format!("{}:{}", entry.host, entry.port);
+            let mut raw = host_port.clone();
+            for (idx, line) in lines.iter().enumerate() {
+                if used[idx] {
+                    continue;
+                }
+                if let Some(parsed) = ProxyEntry::parse(line) {
+                    if parsed.host == entry.host && parsed.port == entry.port {
+                        used[idx] = true;
+                        raw = (*line).to_string();
+                        break;
+                    }
+                }
+            }
+            serde_json::json!({
+                "address": host_port,
+                "raw": raw,
+                "protocol": match entry.proxy_type {
+                    ProxyType::Http => "http",
+                    ProxyType::Socks5 => "socks5",
+                },
+                "username": entry.username,
+                "alive": entry.is_alive,
+                "failCount": entry.fail_count,
+            })
+        })
+        .collect()
+}
+
+async fn refresh_stats(pm: &ProxyManager, m: &Metrics) {
+    let entries = pm.get_proxy_entries().await;
+    m.update_proxy_stats(&entries);
+}
+
+fn api_result(result: Result<serde_json::Value>) -> Response<Full<Bytes>> {
+    match result {
+        Ok(v) => json_response(StatusCode::OK, v),
+        Err(e) => json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({ "ok": false, "error": e.to_string() }),
+        ),
+    }
+}
+
+async fn read_body(req: Request<Incoming>) -> Bytes {
+    req.into_body()
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .unwrap_or_default()
+}
+
+async fn read_json(req: Request<Incoming>) -> serde_json::Value {
+    let body = read_body(req).await;
+    serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null)
+}
+
+fn json_response(status: StatusCode, value: serde_json::Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "application/json")
+        .header("Cache-Control", "no-store")
+        .body(Full::new(Bytes::from(value.to_string())))
+        .unwrap()
+}
+
+/// 404, or the "front end not built" notice when the build output is missing.
+fn missing_page() -> Response<Full<Bytes>> {
+    if web::is_built() {
+        not_found()
+    } else {
+        web::not_built()
+    }
+}
+
+fn not_found() -> Response<Full<Bytes>> {
+    Response::builder()
         .status(StatusCode::NOT_FOUND)
         .header("Content-Type", "text/plain")
         .body(Full::new(Bytes::from("404 Not Found")))
-        .unwrap())
+        .unwrap()
 }
 
 fn parse_form_params(input: &str) -> (Option<String>, Option<String>) {
@@ -597,14 +613,6 @@ fn urlencoding_decode(input: &str) -> String {
     String::from_utf8_lossy(&result).to_string()
 }
 
-fn html_response(body: String) -> Response<Full<Bytes>> {
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("Content-Type", "text/html; charset=utf-8")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap()
-}
-
 fn redirect(location: &str, set_cookie: Option<String>) -> Response<Full<Bytes>> {
     let mut builder = Response::builder()
         .status(StatusCode::SEE_OTHER)
@@ -619,41 +627,13 @@ fn redirect(location: &str, set_cookie: Option<String>) -> Response<Full<Bytes>>
 
 /// Extracts the session token from the request's `Cookie` header, if any.
 fn session_from_headers(headers: &hyper::HeaderMap) -> Option<String> {
-    cookie_from_headers(headers, SESSION_COOKIE)
-}
-
-fn cookie_from_headers(headers: &hyper::HeaderMap, cookie_name: &str) -> Option<String> {
     let cookies = headers.get("cookie")?.to_str().ok()?;
     cookies.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
-        if name == cookie_name {
+        if name == SESSION_COOKIE {
             Some(value.to_string())
         } else {
             None
         }
     })
 }
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FlashCookie {
-    kind: String,
-    key: String,
-    args: Vec<String>,
-    message: String,
-}
-
-fn encode_flash_cookie(flash: &FlashCookie) -> Option<String> {
-    use base64::Engine;
-    let json = serde_json::to_vec(flash).ok()?;
-    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json))
-}
-
-fn decode_flash_cookie(val: &str) -> Option<FlashCookie> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(val)
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-

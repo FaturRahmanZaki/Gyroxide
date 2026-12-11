@@ -1,0 +1,74 @@
+---
+import '../styles/global.css';
+---
+
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Login · Gyroxide</title>
+    <script is:inline>
+      (function () {
+        var th = null;
+        try { th = localStorage.getItem('gyroxide.theme'); } catch (e) {}
+        if (th !== 'light' && th !== 'dark') {
+          th = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
+        document.documentElement.dataset.theme = th;
+      })();
+    </script>
+    <style>
+      body { min-height: 100vh; display: grid; place-items: center; padding: 24px;
+        background: radial-gradient(1200px 600px at 10% -10%, var(--accent-soft), transparent 60%), var(--bg); }
+      .login { width: min(400px, 100%); }
+      .login .card-body { padding: 28px; display: flex; flex-direction: column; gap: 16px; }
+      .login h1 { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+      .login .sub { margin: 4px 0 0; color: var(--text-3); font-size: 13px; }
+      .login .input { width: 100%; height: 40px; }
+      .login .btn { height: 40px; width: 100%; }
+      .top { display: flex; align-items: center; gap: 12px; }
+      .lang { display: flex; justify-content: center; margin-top: 14px; }
+    </style>
+  </head>
+  <body>
+    <div class="login">
+      <div class="card">
+        <form class="card-body" method="post" action="/admin/login">
+          <div class="top">
+            <span class="brand-mark" aria-hidden="true">G</span>
+            <div>
+              <h1 data-i18n="login.title">Masuk ke Gyroxide</h1>
+              <p class="sub" data-i18n="login.subtitle"></p>
+            </div>
+          </div>
+          <div id="loginError" class="inline-result bad" role="alert" data-i18n="login.error" hidden></div>
+          <div class="field">
+            <label for="username" data-i18n="login.username">Username</label>
+            <input class="input" id="username" name="username" autocomplete="username" required autofocus />
+          </div>
+          <div class="field">
+            <label for="password" data-i18n="login.password">Password</label>
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" required />
+          </div>
+          <button class="btn btn-primary" type="submit" data-i18n="login.submit">Masuk</button>
+        </form>
+      </div>
+      <div class="lang">
+        <div class="seg" role="group" aria-label="Language">
+          <button type="button" data-lang="id" aria-pressed="true">ID</button>
+          <button type="button" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      import { initShell } from '../lib/ui';
+      initShell();
+      if (new URLSearchParams(location.search).get('error') === '1') {
+        document.getElementById('loginError')!.hidden = false;
+      }
+    </script>
+  </body>
+</html>

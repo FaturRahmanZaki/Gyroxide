@@ -1,0 +1,650 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+---
+
+<AppLayout title="Proxies" active="proxies">
+  <div class="page-head">
+    <div>
+      <h1 data-i18n="px.title">Daftar Proxy</h1>
+      <p data-i18n="px.subtitle"></p>
+    </div>
+    <div class="head-actions">
+      <button type="button" class="btn" id="testAllBtn">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/></svg>
+        <span id="testAllLabel" data-i18n="px.testAll">Tes semua</span>
+      </button>
+      <button type="button" class="btn" id="cancelTestBtn" hidden data-i18n="px.cancel">Batal</button>
+      <button type="button" class="btn" id="bulkBtn">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>
+        <span data-i18n="px.bulk">Bulk upload</span>
+      </button>
+      <button type="button" class="btn btn-primary" id="addBtn">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+        <span data-i18n="px.add">Tambah</span>
+      </button>
+    </div>
+  </div>
+
+  <section class="card">
+    <div class="mode-bar">
+      <span class="label" data-i18n="px.mode">Mode rotasi</span>
+      <div class="seg" role="group" aria-label="Rotation mode">
+        <button type="button" data-mode="round_robin" aria-pressed="false" data-i18n="px.modeRR">Round robin</button>
+        <button type="button" data-mode="fallback" aria-pressed="false" data-i18n="px.modeFB">Fallback</button>
+      </div>
+      <span class="desc" id="modeDesc"></span>
+    </div>
+
+    <div class="toolbar">
+      <div class="search">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+        <input class="input" id="search" type="search" data-i18n-ph="px.search" autocomplete="off" />
+      </div>
+      <select class="select" id="protoFilter">
+        <option value="" data-i18n="px.allProto">Semua protokol</option>
+        <option value="http">HTTP</option>
+        <option value="socks5">SOCKS5</option>
+      </select>
+      <select class="select" id="statusFilter">
+        <option value="" data-i18n="px.allStatus">Semua status</option>
+        <option value="alive" data-i18n="px.alive">Hidup</option>
+        <option value="dead" data-i18n="px.dead">Mati</option>
+      </select>
+    </div>
+
+    <div class="progress" id="progress" hidden><span id="progressBar"></span></div>
+
+    <div class="selbar" id="selbar" hidden>
+      <span class="count" id="selCount"></span>
+      <button type="button" class="btn btn-sm" id="selTest" data-i18n="px.testSel">Tes</button>
+      <button type="button" class="btn btn-sm" id="selCopy" data-i18n="px.copySel">Salin</button>
+      <button type="button" class="btn btn-sm" id="selExport" data-i18n="px.exportSel">Ekspor .txt</button>
+      <button type="button" class="btn btn-sm btn-danger" id="selDelete" data-i18n="px.deleteSel">Hapus</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="selClear" data-i18n="px.clearSel">Batal pilih</button>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="col-check"><input type="checkbox" id="checkAll" aria-label="Select page" /></th>
+            <th>#</th>
+            <th data-i18n="px.colAddr">Alamat</th>
+            <th data-i18n="px.colProto">Protokol</th>
+            <th data-i18n="px.colAuth">Auth</th>
+            <th data-i18n="px.colStatus">Status</th>
+            <th data-i18n="px.colFails">Gagal</th>
+            <th data-i18n="px.colTest">Tes terakhir</th>
+            <th style="text-align:right" data-i18n="px.colAct">Aksi</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="table-empty" id="tableEmpty" hidden></div>
+    </div>
+
+    <div class="table-foot">
+      <div class="pager">
+        <span data-i18n="px.rows">Baris</span>
+        <select class="select" id="pageSize" style="height:30px">
+          <option>10</option><option selected>25</option><option>50</option><option>100</option>
+        </select>
+      </div>
+      <div class="pager">
+        <span id="rangeText"></span>
+        <button type="button" class="btn btn-sm" id="prevBtn" data-i18n="px.prev">Sebelumnya</button>
+        <button type="button" class="btn btn-sm" id="nextBtn" data-i18n="px.next">Berikutnya</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Add / edit one proxy -->
+  <dialog id="editDialog">
+    <form id="editForm">
+      <div class="dlg-head"><h2 id="editTitle"></h2></div>
+      <div class="dlg-body">
+        <div class="field">
+          <label for="editInput" data-i18n="form.proxy">Proxy</label>
+          <input class="input mono" id="editInput" required autocomplete="off" spellcheck="false" placeholder="45.38.107.97:6014:user:pass" />
+          <p class="hint" data-i18n="form.formatHint"></p>
+        </div>
+        <div id="editResult" class="inline-result" hidden></div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="btn spacer" id="editTest" data-i18n="form.testFirst">Tes dulu</button>
+        <button type="button" class="btn" id="editCancel" data-i18n="form.cancel">Batal</button>
+        <button type="submit" class="btn btn-primary" id="editSave" data-i18n="form.save">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Bulk upload -->
+  <dialog id="bulkDialog" class="wide">
+    <form id="bulkForm">
+      <div class="dlg-head"><h2 data-i18n="bulk.title">Bulk upload</h2></div>
+      <div class="dlg-body">
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          <div class="seg" role="group" aria-label="Mode">
+            <button type="button" data-bulk="append" aria-pressed="true" data-i18n="bulk.append">Tambahkan</button>
+            <button type="button" data-bulk="replace" aria-pressed="false" data-i18n="bulk.replace">Ganti seluruh daftar</button>
+          </div>
+          <label class="btn btn-sm" style="margin-left:auto">
+            <input type="file" id="bulkFile" accept=".txt,.csv,text/plain" hidden />
+            <span data-i18n="bulk.file">Pilih file .txt</span>
+          </label>
+        </div>
+        <p class="hint" id="bulkDesc"></p>
+        <textarea class="input" id="bulkText" rows="12" spellcheck="false" placeholder="45.38.107.97:6014:user:pass&#10;http://1.2.3.4:8080&#10;socks5://user:pass@5.6.7.8:1080"></textarea>
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="hint" id="bulkCount"></span>
+          <span class="hint" id="bulkSummary"></span>
+        </div>
+        <div class="progress" id="bulkProgress" hidden><span id="bulkProgressBar"></span></div>
+        <div class="result-list" id="bulkResults" hidden></div>
+      </div>
+      <div class="dlg-foot">
+        <button type="button" class="btn" id="bulkTest" data-i18n="bulk.test">Tes daftar ini</button>
+        <button type="button" class="btn spacer" id="bulkKeepPassed" hidden data-i18n="bulk.onlyPassed">Ambil yang lolos saja</button>
+        <button type="button" class="btn" id="bulkCancel" data-i18n="form.cancel">Batal</button>
+        <button type="submit" class="btn btn-primary" id="bulkSubmit"></button>
+      </div>
+    </form>
+  </dialog>
+</AppLayout>
+
+<script>
+  import { api, errorLabel, proxyLines, testInBatches, type Mode, type ProxyRow, type State, type TestResult } from '../../lib/api';
+  import { t } from '../../lib/i18n';
+  import { $, confirmDialog, copyText, esc, initShell, toast } from '../../lib/ui';
+
+  initShell();
+
+  let state: State | null = null;
+  let page = 1;
+  let pageSize = 25;
+  const selected = new Set<string>(); // raw lines
+  const tests = new Map<string, TestResult>(); // host:port -> last result
+  let testAbort: AbortController | null = null;
+
+  const els = {
+    rows: $('#rows'),
+    empty: $('#tableEmpty'),
+    search: $('#search') as HTMLInputElement,
+    proto: $('#protoFilter') as HTMLSelectElement,
+    status: $('#statusFilter') as HTMLSelectElement,
+    pageSize: $('#pageSize') as HTMLSelectElement,
+    checkAll: $('#checkAll') as HTMLInputElement,
+  };
+
+  // Initial filters from the query string (e.g. ?status=dead from Monitoring).
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('status')) els.status.value = qs.get('status')!;
+  try {
+    const saved = Number(localStorage.getItem('gyroxide.page_size'));
+    if ([10, 25, 50, 100].includes(saved)) pageSize = saved;
+  } catch {}
+  els.pageSize.value = String(pageSize);
+
+  // ---------- Data ----------
+  async function load() {
+    try {
+      state = await api.state();
+      const raws = new Set(state.proxies.map((p) => p.raw));
+      for (const r of [...selected]) if (!raws.has(r)) selected.delete(r);
+      render();
+    } catch (e) {
+      toast(t('toast.error', (e as Error).message), 'err');
+    }
+  }
+
+  function filtered(): ProxyRow[] {
+    if (!state) return [];
+    const q = els.search.value.trim().toLowerCase();
+    const proto = els.proto.value;
+    const status = els.status.value;
+    return state.proxies.filter(
+      (p) =>
+        (!q || p.address.toLowerCase().includes(q) || (p.username ?? '').toLowerCase().includes(q)) &&
+        (!proto || p.protocol === proto) &&
+        (!status || (status === 'alive') === p.alive),
+    );
+  }
+
+  // ---------- Render ----------
+  const ICON = {
+    test: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8l1-5.5Z"/></svg>',
+    edit: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M11.5 2.5a1.4 1.4 0 0 1 2 2L5 13l-3 1 1-3 8.5-8.5Z"/></svg>',
+    copy: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg>',
+    del: '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.5 8h7l.5-8M6.5 7v3.5M9.5 7v3.5"/></svg>',
+    ok: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m3.5 8.5 3 3 6-7"/></svg>',
+    x: '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 4 8 8M12 4l-8 8"/></svg>',
+    spin: '<svg class="spin" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2a6 6 0 1 0 6 6"/></svg>',
+  };
+
+  function testCell(addr: string): string {
+    const r = tests.get(addr);
+    if (!r) return '<span class="muted">—</span>';
+    if (r.ok) {
+      const ip = r.ip ? ` · <span class="mono">${esc(r.ip)}</span>` : '';
+      return `<span class="test-ok">${r.latency_ms ?? '?'} ms</span>${ip}`;
+    }
+    return `<span class="test-bad" title="${esc(r.error ?? '')}">${esc(errorLabel(r))}</span>`;
+  }
+
+  function render() {
+    if (!state) return;
+    $('#logoutLink').hidden = !state.authEnabled;
+    renderMode();
+
+    const list = filtered();
+    const pages = Math.max(1, Math.ceil(list.length / pageSize));
+    page = Math.min(page, pages);
+    const start = (page - 1) * pageSize;
+    const slice = list.slice(start, start + pageSize);
+
+    els.rows.innerHTML = slice
+      .map((p, i) => {
+        const sel = selected.has(p.raw);
+        return `<tr data-raw="${esc(p.raw)}" data-addr="${esc(p.address)}" class="${sel ? 'selected' : ''}">
+          <td class="col-check"><input type="checkbox" class="row-check" ${sel ? 'checked' : ''} aria-label="${esc(p.address)}"></td>
+          <td class="col-num">${start + i + 1}</td>
+          <td class="col-addr"><code>${esc(p.address)}</code></td>
+          <td><span class="chip ${p.protocol === 'socks5' ? 'chip-socks5' : ''}">${p.protocol.toUpperCase()}</span></td>
+          <td>${p.username ? `<span class="auth-user mono" title="${esc(p.username)}">${esc(p.username)}</span>` : '<span class="muted">—</span>'}</td>
+          <td>${
+            p.alive
+              ? `<span class="status status-alive">${ICON.ok}${esc(t('px.alive'))}</span>`
+              : `<span class="status status-dead">${ICON.x}${esc(t('px.dead'))}</span>`
+          }</td>
+          <td><span class="fails ${p.failCount ? 'has' : ''}">${p.failCount}</span></td>
+          <td class="test-cell">${testCell(p.address)}</td>
+          <td class="col-act">
+            <button type="button" class="icon-btn" data-act="test" title="${esc(t('px.test'))}" aria-label="${esc(t('px.test'))}">${ICON.test}</button>
+            <button type="button" class="icon-btn" data-act="edit" title="${esc(t('px.edit'))}" aria-label="${esc(t('px.edit'))}">${ICON.edit}</button>
+            <button type="button" class="icon-btn" data-act="copy" title="${esc(t('px.copy'))}" aria-label="${esc(t('px.copy'))}">${ICON.copy}</button>
+            <button type="button" class="icon-btn danger" data-act="delete" title="${esc(t('px.delete'))}" aria-label="${esc(t('px.delete'))}">${ICON.del}</button>
+          </td>
+        </tr>`;
+      })
+      .join('');
+
+    els.empty.hidden = slice.length > 0;
+    els.empty.textContent = state.proxies.length ? t('px.noMatch') : t('px.empty');
+    $('#rangeText').textContent = list.length ? t('px.range', start + 1, start + slice.length, list.length) : '';
+    ($('#prevBtn') as HTMLButtonElement).disabled = page <= 1;
+    ($('#nextBtn') as HTMLButtonElement).disabled = page >= pages;
+
+    els.checkAll.checked = slice.length > 0 && slice.every((p) => selected.has(p.raw));
+    els.checkAll.indeterminate = !els.checkAll.checked && slice.some((p) => selected.has(p.raw));
+    $('#selbar').hidden = selected.size === 0;
+    $('#selCount').textContent = t('px.selected', selected.size);
+  }
+
+  function renderMode() {
+    if (!state) return;
+    document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === state!.mode));
+    });
+    $('#modeDesc').textContent =
+      state.mode === 'fallback' ? t('px.modeFBDesc', state.fallbackMs) : t('px.modeRRDesc');
+  }
+
+  // ---------- Testing ----------
+  function applyResults(results: TestResult[]) {
+    for (const r of results) {
+      if (!r.address) continue;
+      tests.set(r.address, r);
+      const row = state?.proxies.find((p) => p.address === r.address);
+      if (row) {
+        row.alive = r.ok;
+        if (r.fail_count != null) row.failCount = r.fail_count;
+      }
+    }
+  }
+
+  async function runTests(lines: string[]) {
+    if (!lines.length || testAbort) return;
+    testAbort = new AbortController();
+    const signal = testAbort.signal;
+    let done = 0;
+    let passed = 0;
+    const bar = $('#progressBar');
+    $('#progress').hidden = false;
+    $('#cancelTestBtn').hidden = false;
+    ($('#testAllBtn') as HTMLButtonElement).disabled = true;
+    const label = $('#testAllLabel');
+    label.textContent = t('px.testing', 0, lines.length);
+    bar.style.width = '0';
+
+    try {
+      await testInBatches(
+        lines,
+        (results) => {
+          applyResults(results);
+          done += results.length;
+          passed += results.filter((r) => r.ok).length;
+          bar.style.width = `${(done / lines.length) * 100}%`;
+          label.textContent = t('px.testing', done, lines.length);
+          render();
+        },
+        signal,
+      );
+      toast(t('toast.testDone', passed, done - passed), passed === done ? 'ok' : 'info');
+    } catch (e) {
+      if (signal.aborted) toast(t('toast.testCancelled'), 'info');
+      else toast(t('toast.error', (e as Error).message), 'err');
+    } finally {
+      testAbort = null;
+      $('#progress').hidden = true;
+      $('#cancelTestBtn').hidden = true;
+      ($('#testAllBtn') as HTMLButtonElement).disabled = false;
+      label.textContent = t('px.testAll');
+      await load();
+    }
+  }
+
+  async function testOne(btn: HTMLButtonElement, raw: string) {
+    btn.disabled = true;
+    btn.innerHTML = ICON.spin;
+    try {
+      const res = await api.test(raw);
+      applyResults(res.results);
+      const r = res.results[0];
+      if (r) toast(r.ok ? `${r.address} · ${r.latency_ms} ms` : `${r.address ?? raw} · ${errorLabel(r)}`, r.ok ? 'ok' : 'err');
+    } catch (e) {
+      toast(t('toast.error', (e as Error).message), 'err');
+    }
+    render();
+  }
+
+  // ---------- CRUD ----------
+  async function deleteLines(lines: string[]) {
+    if (!lines.length) return;
+    const msg = lines.length === 1 ? t('confirm.deleteOne', lines[0]) : t('confirm.deleteMany', lines.length);
+    if (!(await confirmDialog(t('confirm.title'), msg, t('confirm.delete')))) return;
+    try {
+      const res = await api.remove(lines);
+      lines.forEach((l) => selected.delete(l));
+      toast(t('toast.deleted', res.removed));
+      await load();
+    } catch (e) {
+      toast(t('toast.error', (e as Error).message), 'err');
+    }
+  }
+
+  // Add / edit dialog
+  const editDlg = $('#editDialog') as HTMLDialogElement;
+  const editInput = $('#editInput') as HTMLInputElement;
+  let editing: string | null = null;
+
+  function openEdit(raw: string | null) {
+    editing = raw;
+    $('#editTitle').textContent = raw ? t('form.editTitle') : t('form.addTitle');
+    editInput.value = raw ?? '';
+    $('#editResult').hidden = true;
+    editDlg.showModal();
+    editInput.focus();
+  }
+
+  $('#editForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const value = editInput.value.trim();
+    if (!value) return;
+    const btn = $('#editSave') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      if (editing) {
+        if (value !== editing) await api.edit(editing, value);
+        if (selected.delete(editing)) selected.add(value);
+        toast(t('toast.edited'));
+      } else {
+        const res = await api.add(value, 'append');
+        toast(res.added ? t('toast.added', res.added, res.total) : t('toast.addedNone'), res.added ? 'ok' : 'info');
+        if (!res.added) return;
+      }
+      editDlg.close();
+      await load();
+    } catch (err) {
+      const box = $('#editResult');
+      box.className = 'inline-result bad';
+      box.textContent = t('toast.error', (err as Error).message);
+      box.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#editTest').addEventListener('click', async () => {
+    const value = editInput.value.trim();
+    if (!value) return;
+    const btn = $('#editTest') as HTMLButtonElement;
+    const box = $('#editResult');
+    btn.disabled = true;
+    try {
+      const r = (await api.test(value)).results[0];
+      box.className = `inline-result ${r?.ok ? 'ok' : 'bad'}`;
+      box.textContent = r?.ok
+        ? `${t('px.pass')} · ${r.latency_ms} ms${r.ip ? ` · IP ${r.ip}` : ''}`
+        : `${t('px.fail')} · ${r ? errorLabel(r) : ''}${r?.error ? ` — ${r.error}` : ''}`;
+      box.hidden = false;
+      if (r) applyResults([r]);
+    } catch (err) {
+      toast(t('toast.error', (err as Error).message), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('#editCancel').addEventListener('click', () => editDlg.close());
+
+  // Bulk dialog
+  const bulkDlg = $('#bulkDialog') as HTMLDialogElement;
+  const bulkText = $('#bulkText') as HTMLTextAreaElement;
+  let bulkMode: 'append' | 'replace' = 'append';
+  let bulkTested: TestResult[] = [];
+  let appendDraft = '';
+
+  function setBulkMode(mode: 'append' | 'replace') {
+    if (mode === bulkMode) return;
+    // Replace starts from the current file, so it doubles as a raw editor.
+    if (mode === 'replace') {
+      appendDraft = bulkText.value;
+      bulkText.value = state?.rawText ?? '';
+    } else {
+      bulkText.value = appendDraft;
+    }
+    bulkMode = mode;
+    resetBulkResults();
+    renderBulk();
+  }
+
+  function renderBulk() {
+    document.querySelectorAll<HTMLButtonElement>('[data-bulk]').forEach((b) =>
+      b.setAttribute('aria-pressed', String(b.dataset.bulk === bulkMode)),
+    );
+    $('#bulkDesc').textContent = bulkMode === 'append' ? t('bulk.appendDesc') : t('bulk.replaceDesc');
+    $('#bulkSubmit').textContent = bulkMode === 'append' ? t('bulk.submitAppend') : t('bulk.submitReplace');
+    $('#bulkCount').textContent = t('bulk.lines', proxyLines(bulkText.value).length);
+  }
+
+  function resetBulkResults() {
+    bulkTested = [];
+    $('#bulkResults').hidden = true;
+    $('#bulkKeepPassed').hidden = true;
+    $('#bulkSummary').textContent = '';
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-bulk]').forEach((b) =>
+    b.addEventListener('click', () => setBulkMode(b.dataset.bulk as 'append' | 'replace')),
+  );
+  bulkText.addEventListener('input', renderBulk);
+
+  $('#bulkFile').addEventListener('change', async (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    bulkText.value = bulkText.value.trim() ? `${bulkText.value.replace(/\s+$/, '')}\n${text}` : text;
+    input.value = '';
+    resetBulkResults();
+    renderBulk();
+  });
+
+  $('#bulkTest').addEventListener('click', async () => {
+    const lines = proxyLines(bulkText.value);
+    if (!lines.length) return;
+    const btn = $('#bulkTest') as HTMLButtonElement;
+    btn.disabled = true;
+    resetBulkResults();
+    const bar = $('#bulkProgressBar');
+    $('#bulkProgress').hidden = false;
+    bar.style.width = '0';
+    try {
+      await testInBatches(lines, (results) => {
+        bulkTested.push(...results);
+        applyResults(results);
+        bar.style.width = `${(bulkTested.length / lines.length) * 100}%`;
+      });
+      const passed = bulkTested.filter((r) => r.ok).length;
+      $('#bulkSummary').textContent = t('bulk.results', passed, bulkTested.length - passed);
+      const sorted = [...bulkTested].sort((a, b) => Number(b.ok) - Number(a.ok));
+      $('#bulkResults').innerHTML = sorted
+        .map(
+          (r) =>
+            `<div><span class="${r.ok ? 'test-ok' : 'test-bad'}">${r.ok ? t('px.pass') : t('px.fail')}</span><code>${esc(r.input)}</code><span class="muted">${
+              r.ok ? `${r.latency_ms} ms` : esc(errorLabel(r))
+            }</span></div>`,
+        )
+        .join('');
+      $('#bulkResults').hidden = false;
+      $('#bulkKeepPassed').hidden = passed === 0 || passed === bulkTested.length;
+      render();
+    } catch (err) {
+      toast(t('toast.error', (err as Error).message), 'err');
+    } finally {
+      btn.disabled = false;
+      $('#bulkProgress').hidden = true;
+    }
+  });
+
+  $('#bulkKeepPassed').addEventListener('click', () => {
+    bulkText.value = bulkTested.filter((r) => r.ok).map((r) => r.input).join('\n');
+    resetBulkResults();
+    renderBulk();
+  });
+
+  $('#bulkForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = bulkText.value;
+    if (bulkMode === 'append' && !proxyLines(text).length) return;
+    if (bulkMode === 'replace' && !(await confirmDialog(t('confirm.replaceTitle'), t('confirm.replace'), t('confirm.ok'), false))) return;
+    const btn = $('#bulkSubmit') as HTMLButtonElement;
+    btn.disabled = true;
+    try {
+      const res = await api.add(text, bulkMode);
+      if (bulkMode === 'replace') toast(t('toast.replaced', res.total));
+      else toast(res.added ? t('toast.added', res.added, res.total) : t('toast.addedNone'), res.added ? 'ok' : 'info');
+      bulkDlg.close();
+      await load();
+    } catch (err) {
+      toast(t('toast.error', (err as Error).message), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('#bulkCancel').addEventListener('click', () => bulkDlg.close());
+
+  function openBulk() {
+    bulkMode = 'append';
+    bulkText.value = '';
+    appendDraft = '';
+    resetBulkResults();
+    renderBulk();
+    bulkDlg.showModal();
+    bulkText.focus();
+  }
+
+  // ---------- Events ----------
+  els.rows.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    const tr = target.closest('tr') as HTMLTableRowElement | null;
+    if (!tr) return;
+    const raw = tr.dataset.raw!;
+    if (target.classList.contains('row-check')) {
+      const cb = target as HTMLInputElement;
+      if (cb.checked) selected.add(raw);
+      else selected.delete(raw);
+      render();
+      return;
+    }
+    const btn = target.closest('[data-act]') as HTMLButtonElement | null;
+    if (!btn) return;
+    switch (btn.dataset.act) {
+      case 'test': testOne(btn, raw); break;
+      case 'edit': openEdit(raw); break;
+      case 'copy': copyText(raw); break;
+      case 'delete': deleteLines([raw]); break;
+    }
+  });
+
+  els.checkAll.addEventListener('change', () => {
+    const list = filtered();
+    const start = (page - 1) * pageSize;
+    for (const p of list.slice(start, start + pageSize)) {
+      if (els.checkAll.checked) selected.add(p.raw);
+      else selected.delete(p.raw);
+    }
+    render();
+  });
+
+  for (const el of [els.search, els.proto, els.status]) {
+    el.addEventListener('input', () => {
+      page = 1;
+      render();
+    });
+  }
+  els.pageSize.addEventListener('change', () => {
+    pageSize = Number(els.pageSize.value);
+    try { localStorage.setItem('gyroxide.page_size', String(pageSize)); } catch {}
+    page = 1;
+    render();
+  });
+  $('#prevBtn').addEventListener('click', () => { page--; render(); });
+  $('#nextBtn').addEventListener('click', () => { page++; render(); });
+
+  $('#addBtn').addEventListener('click', () => openEdit(null));
+  $('#bulkBtn').addEventListener('click', openBulk);
+  $('#testAllBtn').addEventListener('click', () => runTests(state?.proxies.map((p) => p.raw) ?? []));
+  $('#cancelTestBtn').addEventListener('click', () => testAbort?.abort());
+
+  $('#selTest').addEventListener('click', () => runTests([...selected]));
+  $('#selCopy').addEventListener('click', () => copyText([...selected].join('\n')));
+  $('#selExport').addEventListener('click', () => {
+    const blob = new Blob([[...selected].join('\n') + '\n'], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `gyroxide-proxies-${new Date().toISOString().slice(0, 10)}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  $('#selDelete').addEventListener('click', () => deleteLines([...selected]));
+  $('#selClear').addEventListener('click', () => { selected.clear(); render(); });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const mode = b.dataset.mode as Mode;
+      if (!state || state.mode === mode) return;
+      try {
+        await api.setMode(mode);
+        state.mode = mode;
+        renderMode();
+        toast(t('px.modeSaved', mode === 'fallback' ? t('px.modeFB') : t('px.modeRR')));
+      } catch (e) {
+        toast(t('toast.error', (e as Error).message), 'err');
+      }
+    }),
+  );
+
+  document.addEventListener('langchange', () => { render(); renderBulk(); });
+
+  load();
+</script>
