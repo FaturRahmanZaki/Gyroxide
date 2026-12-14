@@ -14,6 +14,8 @@ export interface ProxyRow {
 export interface State {
   stats: { total: number; alive: number; dead: number };
   mode: Mode;
+  /** Port the proxy gateway listens on. */
+  port: number;
   fallbackMs: number;
   testTimeoutSecs: number;
   testLimit: number;

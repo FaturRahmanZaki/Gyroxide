@@ -1,0 +1,231 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+---
+
+<AppLayout title="Quickstart" active="quickstart">
+  <div class="page-head">
+    <div>
+      <h1 data-i18n="qs.title">Quickstart</h1>
+      <p data-i18n="qs.subtitle"></p>
+    </div>
+  </div>
+
+  <div class="qs">
+    <section class="card">
+      <div class="card-head">
+        <h2 data-i18n="qs.endpoint">Alamat proxy</h2>
+        <span class="status status-dead" id="authChip" hidden></span>
+      </div>
+      <div class="card-body qs-body">
+        <div class="qs-url">
+          <code id="proxyUrl" data-i18n="qs.loading">Memuat alamat…</code>
+          <button type="button" class="btn btn-sm" id="copyUrl" data-i18n="qs.copyUrl">Salin alamat</button>
+        </div>
+        <p class="hint" id="endpointHint"></p>
+        <p class="hint" id="authNote"></p>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 data-i18n="qs.step1">1. Uji dulu</h2></div>
+      <div class="card-body qs-body">
+        <p class="hint" data-i18n="qs.step1Desc"></p>
+        <div class="qs-code">
+          <div class="qs-code-head">
+            <span data-i18n="qs.curl">cURL</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-copy="curlTest" data-i18n="qs.copy">Salin</button>
+          </div>
+          <pre><code id="curlTest"></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 data-i18n="qs.step2">2. Pakai di aplikasi</h2></div>
+      <div class="card-body qs-body">
+        <p class="hint" data-i18n="qs.step2Desc"></p>
+        <div class="qs-split">
+          <div class="qs-code">
+            <div class="qs-code-head">
+              <span data-i18n="qs.python">Python (requests)</span>
+              <button type="button" class="btn btn-sm btn-ghost" data-copy="python" data-i18n="qs.copy">Salin</button>
+            </div>
+            <pre><code id="python"></code></pre>
+          </div>
+          <div class="qs-code">
+            <div class="qs-code-head">
+              <span data-i18n="qs.node">Node.js (axios)</span>
+              <button type="button" class="btn btn-sm btn-ghost" data-copy="node" data-i18n="qs.copy">Salin</button>
+            </div>
+            <pre><code id="node"></code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 data-i18n="qs.step3">3. Setel lewat environment variable</h2></div>
+      <div class="card-body qs-body">
+        <p class="hint" data-i18n="qs.step3Desc"></p>
+        <div class="qs-code">
+          <div class="qs-code-head">
+            <span>Linux / macOS</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-copy="envUnix" data-i18n="qs.copy">Salin</button>
+          </div>
+          <pre><code id="envUnix"></code></pre>
+        </div>
+        <div class="qs-code">
+          <div class="qs-code-head">
+            <span data-i18n="qs.windows">Windows (cmd)</span>
+            <button type="button" class="btn btn-sm btn-ghost" data-copy="envWin" data-i18n="qs.copy">Salin</button>
+          </div>
+          <pre><code id="envWin"></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head"><h2 data-i18n="qs.notes">Catatan</h2></div>
+      <div class="card-body">
+        <ul class="qs-notes">
+          <li data-i18n="qs.noteProtocol"></li>
+          <li data-i18n="qs.noteAuth"></li>
+          <li data-i18n="qs.notePrivate"></li>
+          <li data-i18n="qs.noteBad"></li>
+          <li data-i18n="qs.noteRotation"></li>
+        </ul>
+      </div>
+    </section>
+  </div>
+</AppLayout>
+
+<style>
+  .qs { display: flex; flex-direction: column; gap: 18px; max-width: 1180px; }
+  #authChip.auth-off { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-border); }
+  .qs-body { display: flex; flex-direction: column; gap: 12px; }
+  .qs-url { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .qs-url code {
+    flex: 1 1 280px; min-width: 0; padding: 9px 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface-2); font-size: 13px; overflow-wrap: anywhere;
+  }
+  .qs-code { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; min-width: 0; }
+  .qs-code-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 6px 4px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+    font-size: 12px; font-weight: 600; color: var(--text-3);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .qs-code pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--surface); }
+  .qs-code code { font-size: 12.5px; line-height: 1.6; white-space: pre; }
+  .qs-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .qs-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; color: var(--text-2); font-size: 13px; }
+</style>
+
+<script>
+  import { api, type State } from '../../lib/api';
+  import { t } from '../../lib/i18n';
+  import { $, copyText, initShell, toast } from '../../lib/ui';
+
+  initShell();
+
+  let state: State | null = null;
+
+  function host(): string {
+    return location.hostname || 'localhost';
+  }
+
+  function port(): number {
+    return state?.port ?? 8080;
+  }
+
+  function credentials(): string {
+    return state?.authEnabled ? '<AUTH_USERNAME>:<AUTH_PASSWORD>@' : '';
+  }
+
+  /** Base proxy URL, with or without credentials in front of it. */
+  function proxyUrl(withAuth = false): string {
+    return `http://${withAuth ? credentials() : ''}${host()}:${port()}`;
+  }
+
+  function snippets(): Record<string, string> {
+    const auth = state?.authEnabled
+      ? `\n    auth: { username: "<AUTH_USERNAME>", password: "<AUTH_PASSWORD>" },`
+      : '';
+    return {
+      curlTest: `curl -x ${proxyUrl(true)} https://httpbin.org/ip`,
+      python: [
+        'import requests',
+        '',
+        `proxy = "${proxyUrl(true)}"`,
+        '',
+        'r = requests.get(',
+        '    "https://httpbin.org/ip",',
+        '    proxies={"http": proxy, "https": proxy},',
+        '    timeout=30,',
+        ')',
+        'print(r.json())',
+      ].join('\n'),
+      node: [
+        'import axios from "axios";',
+        '',
+        'const res = await axios.get("https://httpbin.org/ip", {',
+        '  proxy: {',
+        '    protocol: "http",',
+        `    host: "${host()}",`,
+        `    port: ${port()},${auth}`,
+        '  },',
+        '  timeout: 30000,',
+        '});',
+        '',
+        'console.log(res.data);',
+      ].join('\n'),
+      envUnix: [
+        `export HTTP_PROXY="${proxyUrl(true)}"`,
+        'export HTTPS_PROXY="$HTTP_PROXY"',
+        'curl -s https://httpbin.org/ip',
+      ].join('\n'),
+      envWin: [
+        `set HTTP_PROXY=${proxyUrl(true)}`,
+        'set HTTPS_PROXY=%HTTP_PROXY%',
+        'curl -s https://httpbin.org/ip',
+      ].join('\n'),
+    };
+  }
+
+  function render() {
+    $('#proxyUrl').textContent = proxyUrl();
+    $('#endpointHint').textContent = t('qs.endpointHint', host());
+
+    const chip = $('#authChip');
+    chip.hidden = false;
+    chip.className = `status ${state?.authEnabled ? 'status-alive' : 'auth-off'}`;
+    chip.textContent = state?.authEnabled ? t('qs.authOn') : t('qs.authOff');
+    $('#authNote').textContent = state?.authEnabled ? t('qs.authOnNote') : t('qs.authOffNote');
+
+    for (const [id, text] of Object.entries(snippets())) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    }
+  }
+
+  async function load() {
+    try {
+      state = await api.state();
+    } catch (e) {
+      toast(t('toast.error', (e as Error).message), 'err');
+    }
+    render();
+  }
+
+  $('#copyUrl').addEventListener('click', () => copyText(proxyUrl()));
+  document.querySelectorAll<HTMLElement>('[data-copy]').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const el = document.getElementById(btn.dataset.copy!);
+      if (el) copyText(el.textContent ?? '');
+    }),
+  );
+  document.addEventListener('langchange', render);
+
+  load();
+</script>

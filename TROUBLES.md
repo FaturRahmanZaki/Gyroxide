@@ -4,7 +4,7 @@ Status per 2026-12-11. Dashboard baru (Astro, `web/`) + JSON API (`src/metrics.r
 
 ## Belum dites
 
-- [ ] **`docker build` / `docker compose up --build`** belum dicoba sama sekali. Yang perlu dicek:
+- [x] **`docker build` / `docker compose up --build`** — dicoba 2026-12-14: build sukses, container `healthy`, `/metrics` 200, `/login` 200, `/admin` 303 ke `/login` (auth aktif). 182 proxy kebaca dari `data/proxies.txt`. Yang perlu dicek:
   - stage `node:22-bookworm-slim` jalan `npm ci` (butuh `web/package-lock.json` ikut ke-commit)
   - `COPY --from=web /web/dist ./web/dist` sebelum `cargo build --release`, terus `/admin` di container nampilin dashboard, bukan "not built"
   - healthcheck `curl /metrics` tetap jalan
@@ -23,9 +23,9 @@ Status per 2026-12-11. Dashboard baru (Astro, `web/`) + JSON API (`src/metrics.r
 
 - [ ] **Perubahan API yang nggak kompatibel lagi.** `POST /api/proxies` sekarang balikin JSON (dulu HTML). `POST /admin`, `/admin/test`, `/admin/settings` udah dihapus. Cek apakah ada script/bot yang masih manggil endpoint lama.
 - [ ] **Grafana nolak di-embed** kalau `GF_SECURITY_ALLOW_EMBEDDING` belum `true`. Selain itu, cookie login Grafana di iframe bisa keblok sebagai third-party cookie kalau beda origin. Opsinya: anonymous viewer, reverse proxy Grafana di origin yang sama, atau cukup pakai tombol "Buka di Grafana".
-- [ ] **Parser proxy terlalu longgar** (udah ada dari sebelumnya, `ProxyEntry::parse`). Teks kayak `bad line` diterima sebagai host `bad`, port 3128. Bulk upload jadi bisa masukin sampah. Pertimbangin validasi host (IP/domain) + port wajib.
+- [x] **Parser proxy terlalu longgar** — `ProxyEntry::parse` sekarang wajib port eksplisit (> 0) dan host valid (IP, `localhost`, atau domain). Baris kayak `bad line` / `1.2.3.4` (tanpa port) ditolak. Dites di `mod tests` dalam `src/proxy_manager.rs`.
 - [ ] **Batal tes cuma berhenti di browser.** Batch yang udah kekirim tetap jalan di server sampai selesai (maks. 10 proxy × `TEST_TIMEOUT_SECS`). Untuk sekarang masih oke, tapi "Tes semua" di list ribuan proxy bakal bikin banyak request.
-- [ ] **Edit/hapus nyocokin teks baris persis** (`trim()`). Kalau `proxies.txt` diubah dari luar di antara load dan klik, hasilnya error "proxy not found". User tinggal klik Muat ulang. Mungkin perlu pesan yang lebih jelas.
+- [x] **Edit/hapus nyocokin teks baris persis** (`trim()`) — pesan errornya sekarang: "proxy not found in the list; proxies.txt may have changed — reload the page and try again".
 - [ ] **Hasil "Tes terakhir" cuma disimpan di memori browser**: hilang kalau halaman di-refresh. Kalau mau permanen, simpan `last_test` di `ProxyEntry`, terus kirim lewat `/api/state`.
 - [ ] `npm install` ngasih warning dari `npm audit`, belum dicek.
 - [ ] Line ending: file baru ditulis LF, git ngasih warning LF→CRLF. Samain sama konvensi repo sebelum commit.

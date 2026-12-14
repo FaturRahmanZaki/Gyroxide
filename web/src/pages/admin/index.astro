@@ -64,8 +64,21 @@ import AppLayout from '../../layouts/AppLayout.astro';
         <button type="button" class="btn btn-primary" id="setUrlBtn" data-i18n="mon.setUrl">Atur URL Grafana</button>
       </div>
       <div id="grafanaWrap" hidden>
-        <iframe id="grafanaFrame" class="grafana-frame" title="Grafana" loading="lazy" referrerpolicy="no-referrer"></iframe>
-        <div class="embed-hint" data-i18n="mon.embedHint"></div>
+        <div class="frame-bar">
+          <span class="frame-status" id="frameStatus" data-kind="loading">
+            <span class="spin" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2a6 6 0 1 0 6 6"/></svg>
+            </span>
+            <span id="frameStatusText" data-i18n="mon.embedLoading">Memuat dashboard Grafana…</span>
+          </span>
+          <button type="button" class="btn btn-sm" id="reloadFrame" data-i18n="mon.reloadFrame">Muat ulang panel</button>
+        </div>
+        <details class="embed-hint">
+          <summary data-i18n="mon.embedHintTitle">Panel kosong atau menolak tersambung?</summary>
+          <p id="embedWarn" class="embed-warn" hidden></p>
+          <p data-i18n="mon.embedHint"></p>
+        </details>
+        <iframe id="grafanaFrame" class="grafana-frame" title="Grafana" referrerpolicy="no-referrer"></iframe>
       </div>
     </section>
 
@@ -112,6 +125,24 @@ import AppLayout from '../../layouts/AppLayout.astro';
   </dialog>
 </AppLayout>
 
+<style>
+  .frame-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap; padding: 8px 14px;
+    border-bottom: 1px solid var(--border); background: var(--surface-2);
+  }
+  .frame-status { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-3); }
+  .frame-status .spin { display: inline-flex; }
+  .frame-status[data-kind='ok'] { color: var(--good); }
+  .frame-status[data-kind='fail'] { color: var(--warn); }
+  .frame-status[data-kind='ok'] .spin,
+  .frame-status[data-kind='fail'] .spin { display: none; }
+  .embed-hint { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-3); }
+  .embed-hint summary { cursor: pointer; font-weight: 550; color: var(--text-2); }
+  .embed-hint p { margin: 8px 0 0; }
+  .embed-hint .embed-warn { color: var(--warn); font-weight: 550; }
+</style>
+
 <script>
   import { api, type State } from '../../lib/api';
   import { t } from '../../lib/i18n';
@@ -119,10 +150,23 @@ import AppLayout from '../../layouts/AppLayout.astro';
 
   const URL_KEY = 'gyroxide.grafana_url';
   const KIOSK_KEY = 'gyroxide.grafana_kiosk';
+  const FRAME_TIMEOUT_MS = 12000;
   let state: State | null = null;
   let updatedAt: Date | null = null;
+  let frameTimer: number | undefined;
 
   initShell();
+
+  const grafanaFrame = $('#grafanaFrame') as HTMLIFrameElement;
+  grafanaFrame.addEventListener('load', () => {
+    grafanaFrame.dataset.loaded = '1';
+    clearTimeout(frameTimer);
+    if (grafanaFrame.getAttribute('src')) setFrameStatus('ok', t('mon.embedOk'));
+  });
+  $('#reloadFrame').addEventListener('click', () => {
+    const src = grafanaFrame.dataset.src;
+    if (src) loadFrame(src, true);
+  });
 
   function localUrl(): string {
     try { return localStorage.getItem(URL_KEY) || ''; } catch { return ''; }
@@ -131,21 +175,57 @@ import AppLayout from '../../layouts/AppLayout.astro';
     try { return localStorage.getItem(KIOSK_KEY) !== '0'; } catch { return true; }
   }
 
-  /** Embed URL: adds kiosk + the dashboard's current theme to the Grafana link. */
-  function embedUrl(raw: string): string {
+  /**
+   * Accepts what people paste: `192.168.1.5:3000`, `grafana.local/d/x`, or a
+   * full URL. Adds `http://` when the scheme is missing; `''` when invalid.
+   */
+  function normalizeUrl(raw: string): string {
+    const value = (raw || '').trim();
+    if (!value) return '';
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`;
     try {
-      const u = new URL(raw);
-      if (kiosk() && !u.searchParams.has('kiosk')) u.searchParams.set('kiosk', '');
-      u.searchParams.set('theme', document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
-      return u.toString().replace('kiosk=&', 'kiosk&').replace(/kiosk=$/, 'kiosk');
+      const u = new URL(withScheme);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      return u.toString();
     } catch {
-      return raw;
+      return '';
     }
   }
 
+  /** Embed URL: adds kiosk + the dashboard's current theme to the Grafana link. */
+  function embedUrl(raw: string): string {
+    const normalized = normalizeUrl(raw);
+    if (!normalized) return '';
+    const u = new URL(normalized);
+    if (kiosk() && !u.searchParams.has('kiosk')) u.searchParams.set('kiosk', 'tv');
+    u.searchParams.set('theme', document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+    return u.toString();
+  }
+
+  function setFrameStatus(kind: 'loading' | 'ok' | 'fail', text: string) {
+    $('#frameStatus').dataset.kind = kind;
+    $('#frameStatusText').textContent = text;
+  }
+
+  /** Points the iframe at `src`; same URL is left alone unless `force`. */
+  function loadFrame(src: string, force = false) {
+    const frame = $('#grafanaFrame') as HTMLIFrameElement;
+    if (!src) return;
+    if (!force && frame.dataset.src === src) return;
+    clearTimeout(frameTimer);
+    frame.dataset.src = src;
+    frame.dataset.loaded = '0';
+    setFrameStatus('loading', t('mon.embedLoading'));
+    frame.removeAttribute('src');
+    frame.setAttribute('src', src);
+    frameTimer = window.setTimeout(() => {
+      if (frame.dataset.loaded !== '1') setFrameStatus('fail', t('mon.embedFail'));
+    }, FRAME_TIMEOUT_MS);
+  }
+
   function renderGrafana() {
-    const local = localUrl();
-    const url = local || state?.grafanaUrl || '';
+    const local = normalizeUrl(localUrl());
+    const url = local || normalizeUrl(state?.grafanaUrl || '');
     $('#grafanaEmpty').hidden = !!url;
     $('#grafanaWrap').hidden = !url;
     $('#grafanaActions').hidden = !url;
@@ -154,9 +234,17 @@ import AppLayout from '../../layouts/AppLayout.astro';
     $('#grafanaUrlText').textContent = url;
     $('#grafanaSourceLabel').textContent = local ? t('mon.sourceLocal') : t('mon.sourceEnv');
     ($('#openGrafana') as HTMLAnchorElement).href = url;
-    const frame = $('#grafanaFrame') as HTMLIFrameElement;
-    const src = embedUrl(url);
-    if (frame.src !== src) frame.src = src;
+
+    // An https dashboard cannot embed an http Grafana: the browser drops the
+    // iframe before it sends a request, so the panel looks empty.
+    const mixed = location.protocol === 'https:' && url.startsWith('http://');
+    const warn = $('#embedWarn');
+    warn.hidden = !mixed;
+    if (mixed) warn.textContent = t('mon.embedMixed');
+    const details = document.querySelector('details.embed-hint') as HTMLDetailsElement | null;
+    if (mixed && details) details.open = true;
+
+    loadFrame(embedUrl(url));
   }
 
   function render() {
@@ -211,13 +299,19 @@ import AppLayout from '../../layouts/AppLayout.astro';
   $('#urlDialog').addEventListener('close', () => {
     const dlg = $('#urlDialog') as HTMLDialogElement;
     if (dlg.returnValue !== 'save') return;
-    const value = ($('#urlInput') as HTMLInputElement).value.trim();
+    const typed = ($('#urlInput') as HTMLInputElement).value.trim();
+    const value = normalizeUrl(typed);
+    if (typed && !value) {
+      toast(t('mon.urlInvalid'), 'err');
+      return;
+    }
+    const envUrl = normalizeUrl(state?.grafanaUrl || '');
     try {
       localStorage.setItem(KIOSK_KEY, ($('#kioskInput') as HTMLInputElement).checked ? '1' : '0');
-      if (value && value !== state?.grafanaUrl) localStorage.setItem(URL_KEY, value);
+      if (value && value !== envUrl) localStorage.setItem(URL_KEY, value);
       else localStorage.removeItem(URL_KEY);
     } catch {}
-    toast(value && value !== state?.grafanaUrl ? t('mon.urlSaved') : t('mon.urlCleared'));
+    toast(value && value !== envUrl ? t('mon.urlSaved') : t('mon.urlCleared'));
     renderGrafana();
   });
 

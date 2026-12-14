@@ -3,7 +3,7 @@ import '../styles/global.css';
 
 interface Props {
   title: string;
-  active: 'monitoring' | 'proxies';
+  active: 'monitoring' | 'proxies' | 'quickstart';
 }
 const { title, active } = Astro.props;
 ---
@@ -48,6 +48,10 @@ const { title, active } = Astro.props;
           <a href="/admin/proxies" aria-current={active === 'proxies' ? 'page' : undefined}>
             <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3.5" width="14" height="5" rx="1.5"/><rect x="3" y="11.5" width="14" height="5" rx="1.5"/><path d="M6 6h.01M6 14h.01"/></svg>
             <span data-i18n="nav.proxies">Daftar Proxy</span>
+          </a>
+          <a href="/admin/quickstart" aria-current={active === 'quickstart' ? 'page' : undefined}>
+            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 3.5h9.5a2 2 0 0 1 2 2V16.5H6a2 2 0 0 1-2-2V3.5Z"/><path d="M4 13.5h11.5M7.5 7h4.5M7.5 10h3"/></svg>
+            <span data-i18n="nav.quickstart">Quickstart</span>
           </a>
         </nav>
         <div class="side-foot">

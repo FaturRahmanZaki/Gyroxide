@@ -355,6 +355,7 @@ async fn handle_api(
                         "dead": entries.len() - alive,
                     },
                     "mode": pm.rotation_mode().await.as_str(),
+                    "port": config.port,
                     "fallbackMs": config.fallback_timeout_ms,
                     "testTimeoutSecs": config.test_timeout_secs,
                     "testLimit": crate::proxy_manager::MAX_TEST_LINES,

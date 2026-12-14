@@ -167,6 +167,11 @@ The dashboard is an [Astro](https://astro.build) site in `web/`. Its build outpu
 - Selection actions: copy, export to `.txt`, delete.
 - Indonesian / English and light / dark theme.
 
+**Page 3 — Quickstart (`/admin/quickstart`)**
+- The gateway address to call after deployment, with auth state.
+- Copy-ready examples: cURL test, Python (requests), Node.js (axios), and `HTTP_PROXY`/`HTTPS_PROXY` for Linux/macOS and Windows.
+- Notes for the usual answers: `407` (bad credentials), `403` (private target blocked), `502` (all upstream proxies failed).
+
 ### JSON API
 
 The dashboard uses these endpoints; with auth enabled they need the session cookie from `POST /admin/login` (`401` otherwise).
