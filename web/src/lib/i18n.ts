@@ -15,11 +15,13 @@ const dict: Record<Lang, Record<string, string>> = {
     'theme.toggle': 'Ganti tema',
 
     'login.title': 'Masuk ke Gyroxide',
-    'login.subtitle': 'Gunakan AUTH_USERNAME dan AUTH_PASSWORD dari file .env.',
+    'login.subtitle': 'jangan lu login.',
     'login.username': 'Username',
     'login.password': 'Password',
     'login.submit': 'Masuk',
     'login.error': 'Username atau password salah.',
+    'login.showPassword': 'Tampilkan password',
+    'login.hidePassword': 'Sembunyikan password',
 
     'mon.title': 'Monitoring',
     'mon.subtitle': 'Ringkasan gateway dan dashboard Grafana.',
@@ -190,6 +192,8 @@ const dict: Record<Lang, Record<string, string>> = {
     'login.password': 'Password',
     'login.submit': 'Sign in',
     'login.error': 'Wrong username or password.',
+    'login.showPassword': 'Show password',
+    'login.hidePassword': 'Hide password',
 
     'mon.title': 'Monitoring',
     'mon.subtitle': 'Gateway summary and Grafana dashboard.',

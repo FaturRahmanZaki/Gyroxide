@@ -25,11 +25,11 @@ import AppLayout from '../../layouts/AppLayout.astro';
     </div>
     <div class="card stat">
       <div class="stat-label"><span class="dot dot-good"></span><span data-i18n="mon.alive">Hidup</span></div>
-      <div class="stat-value" id="sAlive">—</div>
+      <div class="stat-value tone-good" id="sAlive">—</div>
     </div>
     <div class="card stat">
       <div class="stat-label"><span class="dot dot-bad"></span><span data-i18n="mon.dead">Mati</span></div>
-      <div class="stat-value" id="sDead">—</div>
+      <div class="stat-value tone-bad" id="sDead">—</div>
     </div>
     <div class="card stat">
       <div class="stat-label" data-i18n="mon.availability">Ketersediaan</div>
@@ -253,7 +253,12 @@ import AppLayout from '../../layouts/AppLayout.astro';
     $('#sTotal').textContent = String(total);
     $('#sAlive').textContent = String(alive);
     $('#sDead').textContent = String(dead);
-    $('#sAvail').textContent = total ? `${((alive / total) * 100).toFixed(1)}%` : '—';
+    const avail = total ? (alive / total) * 100 : 0;
+    const availEl = $('#sAvail');
+    availEl.textContent = total ? `${avail.toFixed(1)}%` : '—';
+    availEl.classList.toggle('tone-good', total > 0 && avail >= 90);
+    availEl.classList.toggle('tone-warn', total > 0 && avail >= 50 && avail < 90);
+    availEl.classList.toggle('tone-bad', total > 0 && avail < 50);
     const modeLabel = state.mode === 'fallback' ? t('px.modeFB') : t('px.modeRR');
     $('#sMode').textContent = `${t('mon.mode')}: ${modeLabel}`;
     $('#sMeter').innerHTML = total
