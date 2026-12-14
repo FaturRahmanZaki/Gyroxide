@@ -15,7 +15,7 @@ const dict: Record<Lang, Record<string, string>> = {
     'theme.toggle': 'Ganti tema',
 
     'login.title': 'Masuk ke Gyroxide',
-    'login.subtitle': 'Gunakan AUTH_USERNAME dan AUTH_PASSWORD dari file .env.',
+    'login.subtitle': 'jangan lu login.',
     'login.username': 'Username',
     'login.password': 'Password',
     'login.submit': 'Masuk',
