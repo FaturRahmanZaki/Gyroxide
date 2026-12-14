@@ -1,0 +1,328 @@
+---
+import AppLayout from '../../layouts/AppLayout.astro';
+---
+
+<AppLayout title="Monitoring" active="monitoring">
+  <div class="page-head">
+    <div>
+      <h1 data-i18n="mon.title">Monitoring</h1>
+      <p data-i18n="mon.subtitle"></p>
+    </div>
+    <div class="head-actions">
+      <span class="hint" id="updatedAt"></span>
+      <button type="button" class="btn" id="refreshBtn">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        <span data-i18n="mon.refresh">Muat ulang</span>
+      </button>
+    </div>
+  </div>
+
+  <section class="stats" aria-label="Summary">
+    <div class="card stat">
+      <div class="stat-label" data-i18n="mon.total">Total proxy</div>
+      <div class="stat-value" id="sTotal">—</div>
+      <div class="meter" id="sMeter" aria-hidden="true"></div>
+    </div>
+    <div class="card stat">
+      <div class="stat-label"><span class="dot dot-good"></span><span data-i18n="mon.alive">Hidup</span></div>
+      <div class="stat-value" id="sAlive">—</div>
+    </div>
+    <div class="card stat">
+      <div class="stat-label"><span class="dot dot-bad"></span><span data-i18n="mon.dead">Mati</span></div>
+      <div class="stat-value" id="sDead">—</div>
+    </div>
+    <div class="card stat">
+      <div class="stat-label" data-i18n="mon.availability">Ketersediaan</div>
+      <div class="stat-value" id="sAvail">—</div>
+      <div class="stat-sub" id="sMode"></div>
+    </div>
+  </section>
+
+  <div class="mon-grid">
+    <section class="card" aria-labelledby="grafanaTitle">
+      <div class="card-head">
+        <div style="min-width:0">
+          <h2 id="grafanaTitle" data-i18n="mon.grafana">Dashboard Grafana</h2>
+          <div class="grafana-source" id="grafanaSource" hidden>
+            <code id="grafanaUrlText"></code><span>·</span><span id="grafanaSourceLabel"></span>
+          </div>
+        </div>
+        <div class="head-actions" id="grafanaActions" hidden>
+          <button type="button" class="btn btn-sm" id="editUrlBtn" data-i18n="mon.editUrl">Ubah URL</button>
+          <a class="btn btn-sm btn-primary" id="openGrafana" target="_blank" rel="noopener">
+            <span data-i18n="mon.openGrafana">Buka di Grafana</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6.5 3.5h6v6M12.5 3.5 5 11"/></svg>
+          </a>
+        </div>
+      </div>
+      <div id="grafanaEmpty" class="empty" hidden>
+        <div class="empty-icon">
+          <svg width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 16.5h14M5.5 13V9M10 13V5M14.5 13v-6"/></svg>
+        </div>
+        <h3 data-i18n="mon.emptyTitle">Grafana belum terhubung</h3>
+        <p data-i18n="mon.emptyDesc"></p>
+        <button type="button" class="btn btn-primary" id="setUrlBtn" data-i18n="mon.setUrl">Atur URL Grafana</button>
+      </div>
+      <div id="grafanaWrap" hidden>
+        <div class="frame-bar">
+          <span class="frame-status" id="frameStatus" data-kind="loading">
+            <span class="spin" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 2a6 6 0 1 0 6 6"/></svg>
+            </span>
+            <span id="frameStatusText" data-i18n="mon.embedLoading">Memuat dashboard Grafana…</span>
+          </span>
+          <button type="button" class="btn btn-sm" id="reloadFrame" data-i18n="mon.reloadFrame">Muat ulang panel</button>
+        </div>
+        <details class="embed-hint">
+          <summary data-i18n="mon.embedHintTitle">Panel kosong atau menolak tersambung?</summary>
+          <p id="embedWarn" class="embed-warn" hidden></p>
+          <p data-i18n="mon.embedHint"></p>
+        </details>
+        <iframe id="grafanaFrame" class="grafana-frame" title="Grafana" referrerpolicy="no-referrer"></iframe>
+      </div>
+    </section>
+
+    <aside style="display:flex;flex-direction:column;gap:18px">
+      <section class="card">
+        <div class="card-head"><h2 data-i18n="mon.health">Health check</h2></div>
+        <div class="card-body">
+          <dl class="kv">
+            <dt data-i18n="mon.mode">Mode rotasi</dt><dd id="kvMode">—</dd>
+            <dt>Interval</dt><dd id="kvInterval">—</dd>
+            <dt>URL</dt><dd class="mono" id="kvUrl" style="font-size:12px">—</dd>
+            <dt>Timeout</dt><dd id="kvTimeout">—</dd>
+          </dl>
+        </div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2 data-i18n="mon.deadList">Proxy mati</h2>
+          <a href="/admin/proxies?status=dead" class="btn btn-sm btn-ghost" data-i18n="mon.viewAll">Lihat semua</a>
+        </div>
+        <ul class="dead-list" id="deadList"></ul>
+      </section>
+    </aside>
+  </div>
+
+  <dialog id="urlDialog">
+    <form method="dialog" id="urlForm">
+      <div class="dlg-head">
+        <h2 data-i18n="mon.urlTitle">URL dashboard Grafana</h2>
+        <p data-i18n="mon.urlDesc"></p>
+      </div>
+      <div class="dlg-body">
+        <input class="input" id="urlInput" type="url" placeholder="http://vps-ip:3000/d/gyroxide/..." autocomplete="off" spellcheck="false" />
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px">
+          <input type="checkbox" id="kioskInput" checked />
+          <span data-i18n="mon.kiosk">Mode kiosk</span>
+        </label>
+      </div>
+      <div class="dlg-foot">
+        <button class="btn" value="cancel" formnovalidate data-i18n="form.cancel">Batal</button>
+        <button class="btn btn-primary" value="save" data-i18n="form.save">Simpan</button>
+      </div>
+    </form>
+  </dialog>
+</AppLayout>
+
+<style>
+  .frame-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap; padding: 8px 14px;
+    border-bottom: 1px solid var(--border); background: var(--surface-2);
+  }
+  .frame-status { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-3); }
+  .frame-status .spin { display: inline-flex; }
+  .frame-status[data-kind='ok'] { color: var(--good); }
+  .frame-status[data-kind='fail'] { color: var(--warn); }
+  .frame-status[data-kind='ok'] .spin,
+  .frame-status[data-kind='fail'] .spin { display: none; }
+  .embed-hint { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-3); }
+  .embed-hint summary { cursor: pointer; font-weight: 550; color: var(--text-2); }
+  .embed-hint p { margin: 8px 0 0; }
+  .embed-hint .embed-warn { color: var(--warn); font-weight: 550; }
+</style>
+
+<script>
+  import { api, type State } from '../../lib/api';
+  import { t } from '../../lib/i18n';
+  import { $, esc, initShell, toast } from '../../lib/ui';
+
+  const URL_KEY = 'gyroxide.grafana_url';
+  const KIOSK_KEY = 'gyroxide.grafana_kiosk';
+  const FRAME_TIMEOUT_MS = 12000;
+  let state: State | null = null;
+  let updatedAt: Date | null = null;
+  let frameTimer: number | undefined;
+
+  initShell();
+
+  const grafanaFrame = $('#grafanaFrame') as HTMLIFrameElement;
+  grafanaFrame.addEventListener('load', () => {
+    grafanaFrame.dataset.loaded = '1';
+    clearTimeout(frameTimer);
+    if (grafanaFrame.getAttribute('src')) setFrameStatus('ok', t('mon.embedOk'));
+  });
+  $('#reloadFrame').addEventListener('click', () => {
+    const src = grafanaFrame.dataset.src;
+    if (src) loadFrame(src, true);
+  });
+
+  function localUrl(): string {
+    try { return localStorage.getItem(URL_KEY) || ''; } catch { return ''; }
+  }
+  function kiosk(): boolean {
+    try { return localStorage.getItem(KIOSK_KEY) !== '0'; } catch { return true; }
+  }
+
+  /**
+   * Accepts what people paste: `192.168.1.5:3000`, `grafana.local/d/x`, or a
+   * full URL. Adds `http://` when the scheme is missing; `''` when invalid.
+   */
+  function normalizeUrl(raw: string): string {
+    const value = (raw || '').trim();
+    if (!value) return '';
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`;
+    try {
+      const u = new URL(withScheme);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      return u.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  /** Embed URL: adds kiosk + the dashboard's current theme to the Grafana link. */
+  function embedUrl(raw: string): string {
+    const normalized = normalizeUrl(raw);
+    if (!normalized) return '';
+    const u = new URL(normalized);
+    if (kiosk() && !u.searchParams.has('kiosk')) u.searchParams.set('kiosk', 'tv');
+    u.searchParams.set('theme', document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+    return u.toString();
+  }
+
+  function setFrameStatus(kind: 'loading' | 'ok' | 'fail', text: string) {
+    $('#frameStatus').dataset.kind = kind;
+    $('#frameStatusText').textContent = text;
+  }
+
+  /** Points the iframe at `src`; same URL is left alone unless `force`. */
+  function loadFrame(src: string, force = false) {
+    const frame = $('#grafanaFrame') as HTMLIFrameElement;
+    if (!src) return;
+    if (!force && frame.dataset.src === src) return;
+    clearTimeout(frameTimer);
+    frame.dataset.src = src;
+    frame.dataset.loaded = '0';
+    setFrameStatus('loading', t('mon.embedLoading'));
+    frame.removeAttribute('src');
+    frame.setAttribute('src', src);
+    frameTimer = window.setTimeout(() => {
+      if (frame.dataset.loaded !== '1') setFrameStatus('fail', t('mon.embedFail'));
+    }, FRAME_TIMEOUT_MS);
+  }
+
+  function renderGrafana() {
+    const local = normalizeUrl(localUrl());
+    const url = local || normalizeUrl(state?.grafanaUrl || '');
+    $('#grafanaEmpty').hidden = !!url;
+    $('#grafanaWrap').hidden = !url;
+    $('#grafanaActions').hidden = !url;
+    $('#grafanaSource').hidden = !url;
+    if (!url) return;
+    $('#grafanaUrlText').textContent = url;
+    $('#grafanaSourceLabel').textContent = local ? t('mon.sourceLocal') : t('mon.sourceEnv');
+    ($('#openGrafana') as HTMLAnchorElement).href = url;
+
+    // An https dashboard cannot embed an http Grafana: the browser drops the
+    // iframe before it sends a request, so the panel looks empty.
+    const mixed = location.protocol === 'https:' && url.startsWith('http://');
+    const warn = $('#embedWarn');
+    warn.hidden = !mixed;
+    if (mixed) warn.textContent = t('mon.embedMixed');
+    const details = document.querySelector('details.embed-hint') as HTMLDetailsElement | null;
+    if (mixed && details) details.open = true;
+
+    loadFrame(embedUrl(url));
+  }
+
+  function render() {
+    if (!state) return;
+    const { total, alive, dead } = state.stats;
+    $('#sTotal').textContent = String(total);
+    $('#sAlive').textContent = String(alive);
+    $('#sDead').textContent = String(dead);
+    $('#sAvail').textContent = total ? `${((alive / total) * 100).toFixed(1)}%` : '—';
+    const modeLabel = state.mode === 'fallback' ? t('px.modeFB') : t('px.modeRR');
+    $('#sMode').textContent = `${t('mon.mode')}: ${modeLabel}`;
+    $('#sMeter').innerHTML = total
+      ? `${alive ? `<span class="m-good" style="flex:${alive}"></span>` : ''}${dead ? `<span class="m-bad" style="flex:${dead}"></span>` : ''}`
+      : '';
+
+    $('#kvMode').textContent = modeLabel;
+    $('#kvInterval').textContent = t('mon.healthEvery', state.healthCheckIntervalSecs);
+    $('#kvUrl').textContent = state.healthCheckUrl;
+    $('#kvTimeout').textContent = `${state.testTimeoutSecs}s`;
+    $('#logoutLink').hidden = !state.authEnabled;
+
+    const deadRows = state.proxies.filter((p) => !p.alive).slice(0, 8);
+    $('#deadList').innerHTML = deadRows.length
+      ? deadRows
+          .map(
+            (p) =>
+              `<li><code>${esc(p.address)}</code><span class="fails ${p.failCount ? 'has' : ''}">${p.failCount}×</span></li>`,
+          )
+          .join('')
+      : `<li class="muted">${esc(t('mon.deadNone'))}</li>`;
+
+    $('#updatedAt').textContent = updatedAt ? t('mon.updated', updatedAt.toLocaleTimeString()) : '';
+    renderGrafana();
+  }
+
+  async function load() {
+    try {
+      state = await api.state();
+      updatedAt = new Date();
+      render();
+    } catch (e) {
+      toast(t('toast.error', (e as Error).message), 'err');
+    }
+  }
+
+  function openUrlDialog() {
+    ($('#urlInput') as HTMLInputElement).value = localUrl() || state?.grafanaUrl || '';
+    ($('#kioskInput') as HTMLInputElement).checked = kiosk();
+    ($('#urlDialog') as HTMLDialogElement).showModal();
+  }
+
+  $('#urlDialog').addEventListener('close', () => {
+    const dlg = $('#urlDialog') as HTMLDialogElement;
+    if (dlg.returnValue !== 'save') return;
+    const typed = ($('#urlInput') as HTMLInputElement).value.trim();
+    const value = normalizeUrl(typed);
+    if (typed && !value) {
+      toast(t('mon.urlInvalid'), 'err');
+      return;
+    }
+    const envUrl = normalizeUrl(state?.grafanaUrl || '');
+    try {
+      localStorage.setItem(KIOSK_KEY, ($('#kioskInput') as HTMLInputElement).checked ? '1' : '0');
+      if (value && value !== envUrl) localStorage.setItem(URL_KEY, value);
+      else localStorage.removeItem(URL_KEY);
+    } catch {}
+    toast(value && value !== envUrl ? t('mon.urlSaved') : t('mon.urlCleared'));
+    renderGrafana();
+  });
+
+  $('#setUrlBtn').addEventListener('click', openUrlDialog);
+  $('#editUrlBtn').addEventListener('click', openUrlDialog);
+  $('#refreshBtn').addEventListener('click', load);
+  document.addEventListener('langchange', render);
+  document.addEventListener('themechange', renderGrafana);
+
+  load();
+  setInterval(() => {
+    if (!document.hidden) load();
+  }, 10000);
+</script>

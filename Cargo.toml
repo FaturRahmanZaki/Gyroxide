@@ -26,3 +26,4 @@ base64 = "0.22"
 rand = "0.8"
 dotenvy = "0.15"
 prometheus = { version = "0.13", features = ["process"] }
+rust-embed = { version = "8", features = ["mime-guess"] }

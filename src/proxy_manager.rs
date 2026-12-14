@@ -69,32 +69,7 @@ impl ProxyEntry {
             return None;
         }
 
-        let url_str = if raw.contains("://") {
-            raw.to_string()
-        } else if raw.contains(char::is_whitespace) {
-            let tokens: Vec<&str> = raw.split_whitespace().collect();
-            if tokens.len() == 2 && tokens[1].parse::<u16>().is_ok() {
-                format!("http://{}:{}", tokens[0], tokens[1])
-            } else if tokens.len() >= 3 && (tokens[0].eq_ignore_ascii_case("http") || tokens[0].eq_ignore_ascii_case("socks5") || tokens[0].eq_ignore_ascii_case("socks4") || tokens[0].eq_ignore_ascii_case("https")) {
-                let scheme = tokens[0].to_lowercase();
-                format!("{}://{}:{}", scheme, tokens[1], tokens[2])
-            } else if tokens.len() >= 3 && (tokens[2].eq_ignore_ascii_case("http") || tokens[2].eq_ignore_ascii_case("socks5") || tokens[2].eq_ignore_ascii_case("socks4") || tokens[2].eq_ignore_ascii_case("https")) {
-                let scheme = tokens[2].to_lowercase();
-                format!("{}://{}:{}", scheme, tokens[0], tokens[1])
-            } else if tokens.len() == 4 && tokens[1].parse::<u16>().is_ok() {
-                format!("http://{}:{}@{}:{}", tokens[2], tokens[3], tokens[0], tokens[1])
-            } else {
-                format!("http://{}", tokens[0])
-            }
-        } else {
-            let parts: Vec<&str> = raw.split(':').collect();
-            if parts.len() == 4 {
-                format!("http://{}:{}@{}:{}", parts[2], parts[3], parts[0], parts[1])
-            } else {
-                format!("http://{}", raw)
-            }
-        };
-
+        let url_str = normalize_proxy_line(raw)?;
         let url = Url::parse(&url_str).ok()?;
 
         let proxy_type = match url.scheme() {
@@ -102,11 +77,18 @@ impl ProxyEntry {
             _ => ProxyType::Http,
         };
 
-        let host = url.host_str()?.to_string();
-        let port = url.port().unwrap_or(match proxy_type {
-            ProxyType::Socks5 => 1080,
-            ProxyType::Http => 3128,
-        });
+        // A proxy without a port (or with port 0) is a typo, not a proxy.
+        // Defaulting to 3128/1080 silently turned junk lines into proxies.
+        let port = url.port().filter(|port| *port > 0)?;
+        // `host_str` keeps the brackets of an IPv6 address; drop them so the
+        // host reads and compares the same everywhere.
+        let host = url
+            .host_str()?
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_string();
+        if !is_valid_host(&host) {
+            return None;
+        }
 
         let username = if url.username().is_empty() {
             None
@@ -281,10 +263,78 @@ impl ProxyManager {
         let mut proxies = self.proxies.write().await;
         write_proxy_file(&path, text).await?;
 
+        // Keep the health state of proxies that are still in the list, so an
+        // edit or a delete does not revive every dead proxy.
+        let mut parsed = parsed;
+        for entry in parsed.iter_mut() {
+            if let Some(prev) = proxies
+                .iter()
+                .find(|p| p.host == entry.host && p.port == entry.port)
+            {
+                entry.is_alive = prev.is_alive;
+                entry.fail_count = prev.fail_count;
+                entry.health_fail_streak = prev.health_fail_streak;
+                entry.next_health_check = prev.next_health_check;
+            }
+        }
+
         let count = parsed.len();
         *proxies = parsed;
         info!("Updated proxy list: {} proxies loaded", count);
         Ok(count)
+    }
+
+    /// Remove the given lines (as the user wrote them) from the proxy file.
+    /// Each requested line removes one matching line. Returns (removed, total).
+    pub async fn delete_proxy_lines(&self, lines: &[String]) -> Result<(usize, usize)> {
+        let text = self.get_raw_proxy_text().await;
+        let mut pending: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let mut kept = String::with_capacity(text.len());
+        let mut removed = 0;
+        for line in text.lines() {
+            if let Some(pos) = pending.iter().position(|p| *p == line.trim()) {
+                pending.swap_remove(pos);
+                removed += 1;
+                continue;
+            }
+            kept.push_str(line);
+            kept.push('\n');
+        }
+        let total = self.update_proxies_from_text(&kept).await?;
+        Ok((removed, total))
+    }
+
+    /// Replace one line of the proxy file with another. Fails when `old` is
+    /// not in the file, `new` does not parse, or `new` points at a host:port
+    /// another line already uses.
+    pub async fn edit_proxy_line(&self, old: &str, new: &str) -> Result<usize> {
+        let old = old.trim();
+        let new = new.trim();
+        let new_entry = ProxyEntry::parse(new).ok_or_else(|| anyhow!("invalid proxy format"))?;
+
+        let text = self.get_raw_proxy_text().await;
+        let mut found = false;
+        let mut out = String::with_capacity(text.len() + new.len());
+        for line in text.lines() {
+            if !found && line.trim() == old {
+                found = true;
+                out.push_str(new);
+            } else {
+                if let Some(other) = ProxyEntry::parse(line) {
+                    if other.host == new_entry.host && other.port == new_entry.port {
+                        return Err(anyhow!("{}:{} is already in the list", other.host, other.port));
+                    }
+                }
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        if !found {
+            return Err(anyhow!(
+                "proxy not found in the list; proxies.txt may have changed — reload the page and try again"
+            ));
+        }
+        self.update_proxies_from_text(&out).await
     }
 
     pub async fn append_proxies_from_text(&self, text: &str) -> Result<(usize, usize)> {
@@ -689,4 +739,125 @@ async fn load_proxies(path: &str) -> Result<Vec<ProxyEntry>> {
     }
 
     Ok(proxies)
+}
+
+/// The scheme names a proxy line may use.
+fn proxy_scheme(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "http" => Some("http"),
+        "https" => Some("https"),
+        "socks4" => Some("socks4"),
+        "socks5" => Some("socks5"),
+        "socks5h" => Some("socks5h"),
+        _ => None,
+    }
+}
+
+fn is_port(token: &str) -> bool {
+    token.parse::<u16>().map(|port| port > 0).unwrap_or(false)
+}
+
+/// Turns one proxy line into a URL string. Returns `None` when the line does
+/// not match a known proxy format, so a line like `bad line` is rejected
+/// instead of becoming host `bad` on port 3128.
+fn normalize_proxy_line(raw: &str) -> Option<String> {
+    if let Some((scheme, rest)) = raw.split_once("://") {
+        let scheme = proxy_scheme(scheme)?;
+        if rest.trim().is_empty() {
+            return None;
+        }
+        return Some(format!("{}://{}", scheme, rest.trim()));
+    }
+
+    if raw.contains(char::is_whitespace) {
+        let tokens: Vec<&str> = raw.split_whitespace().collect();
+        return match tokens.as_slice() {
+            [host, port] if is_port(port) => Some(format!("http://{}:{}", host, port)),
+            [scheme, host, port] if is_port(port) => {
+                Some(format!("{}://{}:{}", proxy_scheme(scheme)?, host, port))
+            }
+            [host, port, scheme] if is_port(port) => {
+                Some(format!("{}://{}:{}", proxy_scheme(scheme)?, host, port))
+            }
+            [host, port, user, pass] if is_port(port) => {
+                Some(format!("http://{}:{}@{}:{}", user, pass, host, port))
+            }
+            _ => None,
+        };
+    }
+
+    // A bracketed IPv6 address keeps its colons; do not split on them.
+    if raw.starts_with('[') {
+        return Some(format!("http://{}", raw));
+    }
+
+    match raw.split(':').collect::<Vec<&str>>().as_slice() {
+        [host, port] => Some(format!("http://{}:{}", host, port)),
+        [host, port, user, pass] => Some(format!("http://{}:{}@{}:{}", user, pass, host, port)),
+        _ => Some(format!("http://{}", raw)),
+    }
+}
+
+/// `true` for an IP address or a domain name (`localhost` included).
+/// Anything else, such as `bad`, is not a host a proxy can live on.
+fn is_valid_host(host: &str) -> bool {
+    if host.parse::<std::net::IpAddr>().is_ok() || host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.is_empty() || name.len() > 253 || !name.contains('.') {
+        return false;
+    }
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProxyEntry;
+
+    fn host_port(line: &str) -> Option<(String, u16)> {
+        ProxyEntry::parse(line).map(|e| (e.host, e.port))
+    }
+
+    #[test]
+    fn accepts_common_formats() {
+        assert_eq!(
+            host_port("http://1.2.3.4:8080"),
+            Some(("1.2.3.4".into(), 8080))
+        );
+        assert_eq!(host_port("1.2.3.4:8080"), Some(("1.2.3.4".into(), 8080)));
+        assert_eq!(host_port("1.2.3.4 8080"), Some(("1.2.3.4".into(), 8080)));
+        assert_eq!(
+            host_port("socks5 1.2.3.4 1080"),
+            Some(("1.2.3.4".into(), 1080))
+        );
+        assert_eq!(
+            host_port("45.38.107.97:6014:user:pass"),
+            Some(("45.38.107.97".into(), 6014))
+        );
+        assert_eq!(
+            host_port("proxy.example.com:8080"),
+            Some(("proxy.example.com".into(), 8080))
+        );
+        assert_eq!(host_port("http://[::1]:8080"), Some(("::1".into(), 8080)));
+    }
+
+    #[test]
+    fn rejects_junk_lines() {
+        assert!(ProxyEntry::parse("bad line").is_none());
+        assert!(ProxyEntry::parse("bad").is_none());
+        assert!(ProxyEntry::parse("1.2.3.4").is_none());
+        assert!(ProxyEntry::parse("http://example.com").is_none());
+        assert!(ProxyEntry::parse("http://1.2.3.4:0").is_none());
+        assert!(ProxyEntry::parse("http://1.2.3.4:99999").is_none());
+        assert!(ProxyEntry::parse("not a proxy line here").is_none());
+        assert!(ProxyEntry::parse("# http://1.2.3.4:8080").is_none());
+        assert!(ProxyEntry::parse("   ").is_none());
+    }
 }

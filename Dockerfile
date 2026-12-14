@@ -1,3 +1,15 @@
+FROM node:22-bookworm-slim AS web
+
+WORKDIR /web
+
+COPY web/package.json web/package-lock.json ./
+
+RUN npm ci
+
+COPY web ./
+
+RUN npm run build
+
 FROM rust:slim-bookworm AS builder
 
 WORKDIR /app
@@ -11,7 +23,9 @@ COPY Cargo.toml Cargo.lock ./
 
 RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
 
+COPY build.rs ./
 COPY src ./src
+COPY --from=web /web/dist ./web/dist
 
 RUN touch src/main.rs && cargo build --release
 
