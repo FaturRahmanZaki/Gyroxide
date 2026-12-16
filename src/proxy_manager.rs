@@ -1,21 +1,19 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
     time::{Duration, Instant},
 };
-use tokio::{
-    fs,
-    sync::{RwLock, Semaphore},
-};
-use tracing::{error, info, warn};
+use tokio::sync::{Mutex, RwLock, Semaphore};
+use tracing::{info, warn};
 use url::Url;
 
 use crate::config::{Config, RotationMode};
+use crate::db::Db;
 
 const MAX_CONCURRENT_HEALTH_CHECKS: usize = 32;
 /// Proxies one dashboard test request checks at the same time.
@@ -50,6 +48,8 @@ pub enum ProxyType {
 
 #[derive(Debug, Clone)]
 pub struct ProxyEntry {
+    /// The line exactly as the user wrote it (dashboard edit/delete/copy).
+    pub raw: String,
     pub url: String,
     pub proxy_type: ProxyType,
     pub host: String,
@@ -98,6 +98,7 @@ impl ProxyEntry {
         let password = url.password().map(ToString::to_string);
 
         Some(Self {
+            raw: raw.to_string(),
             url: url_str,
             proxy_type,
             host,
@@ -118,15 +119,34 @@ pub struct ProxyManager {
     mode: RwLock<RotationMode>,
     health_clients: Arc<RwLock<HashMap<String, reqwest::Client>>>,
     pub config: Arc<Config>,
+    /// SQLite store: proxies (with health state) and dashboard settings.
+    /// The in-memory list is a cache of the database rows.
+    db: Arc<Mutex<Db>>,
 }
 
 impl ProxyManager {
-    pub async fn new(proxy_file: &str, config: Arc<Config>) -> Result<Self> {
-        let proxies = load_proxies(proxy_file).await?;
-        info!("Loaded {} proxies from '{}'", proxies.len(), proxy_file);
+    pub async fn new(config: Arc<Config>) -> Result<Self> {
+        let mut db = Db::open(Path::new(&config.database_path))?;
+        info!("Using database '{}'", config.database_path);
 
-        let mode = load_saved_mode(&settings_path(proxy_file))
-            .await
+        // One-time import from the legacy files (proxies.txt / settings.json).
+        // Runs once only: deleting every proxy in the dashboard writes an
+        // empty database, and an empty database must stay empty on restart.
+        let imported = db.get_setting("legacy_import_done")?.is_some();
+        if !imported {
+            import_legacy_files(&mut db, &config);
+            db.set_setting("legacy_import_done", "1")?;
+        }
+
+        let stored = db.load_proxies()?;
+        let proxies: Vec<ProxyEntry> = stored.into_iter().map(|s| s.entry).collect();
+        info!("Loaded {} proxies from database", proxies.len());
+
+        let mode = db
+            .get_setting("rotation_mode")
+            .ok()
+            .flatten()
+            .and_then(|v| RotationMode::parse(&v))
             .unwrap_or(config.rotation_mode);
         info!("Rotation mode: {}", mode.label());
 
@@ -136,6 +156,7 @@ impl ProxyManager {
             mode: RwLock::new(mode),
             health_clients: Arc::new(RwLock::new(HashMap::new())),
             config,
+            db: Arc::new(Mutex::new(db)),
         })
     }
 
@@ -143,16 +164,36 @@ impl ProxyManager {
         *self.mode.read().await
     }
 
-    /// Switch the rotation mode and save it next to the proxy file, so it
+    /// Switch the rotation mode and save it in the database, so it
     /// survives a restart. Nothing changes if the save fails.
     pub async fn set_rotation_mode(&self, mode: RotationMode) -> Result<()> {
+        {
+            let db = self.db.lock().await;
+            db.set_setting("rotation_mode", mode.as_str())?;
+        }
         let mut current = self.mode.write().await;
-        let json = serde_json::json!({ "rotation_mode": mode.as_str() });
-        let text = serde_json::to_string_pretty(&json)? + "\n";
-        write_text_file(&settings_path(&self.config.proxy_file), &text).await?;
         *current = mode;
         info!("Rotation mode set to {}", mode.label());
         Ok(())
+    }
+
+    /// Write one proxy's health state back to the database.
+    async fn persist_health_of(&self, proxy_url: &str) {
+        let snapshot = {
+            let proxies = self.proxies.read().await;
+            proxies.iter().find(|p| p.url == proxy_url).cloned()
+        };
+        if let Some(entry) = snapshot {
+            let db = self.db.lock().await;
+            if let Err(e) = db.update_health(
+                &entry.url,
+                entry.is_alive,
+                entry.fail_count,
+                entry.health_fail_streak,
+            ) {
+                warn!("Cannot persist health for {}: {}", entry.url, e);
+            }
+        }
     }
 
     /// The proxies one request should try, in order.
@@ -188,27 +229,33 @@ impl ProxyManager {
 
     pub async fn mark_dead(&self, proxy_url: &str) {
         let max_failures = self.config.max_failures;
-        let mut proxies = self.proxies.write().await;
-        if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
-            p.fail_count += 1;
-            if p.fail_count >= max_failures && p.is_alive {
-                p.is_alive = false;
-                warn!("Proxy DEAD [{}] after {} failures", proxy_url, p.fail_count);
+        {
+            let mut proxies = self.proxies.write().await;
+            if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+                p.fail_count += 1;
+                if p.fail_count >= max_failures && p.is_alive {
+                    p.is_alive = false;
+                    warn!("Proxy DEAD [{}] after {} failures", proxy_url, p.fail_count);
+                }
             }
         }
+        self.persist_health_of(proxy_url).await;
     }
 
     pub async fn mark_alive(&self, proxy_url: &str) {
-        let mut proxies = self.proxies.write().await;
-        if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
-            p.health_fail_streak = 0;
-            p.next_health_check = None;
-            if !p.is_alive {
-                p.is_alive = true;
-                p.fail_count = 0;
-                info!("Proxy ALIVE [{}]", proxy_url);
+        {
+            let mut proxies = self.proxies.write().await;
+            if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+                p.health_fail_streak = 0;
+                p.next_health_check = None;
+                if !p.is_alive {
+                    p.is_alive = true;
+                    p.fail_count = 0;
+                    info!("Proxy ALIVE [{}]", proxy_url);
+                }
             }
         }
+        self.persist_health_of(proxy_url).await;
     }
 
     /// A failed dashboard test counts as a failure (the "Gagal" column) and
@@ -232,142 +279,174 @@ impl ProxyManager {
     /// exponential backoff for subsequent health checks.
     pub async fn mark_dead_now(&self, proxy_url: &str) {
         let base_interval = Duration::from_secs(self.config.health_check_interval_secs);
-        let mut proxies = self.proxies.write().await;
-        if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
-            p.health_fail_streak = p.health_fail_streak.saturating_add(1);
-            let multiplier = 2u32.pow((p.health_fail_streak - 1).min(3));
-            p.next_health_check = Some(Instant::now() + base_interval * multiplier);
-            if p.is_alive {
-                p.is_alive = false;
-                warn!("Proxy DEAD [{}] (failed health check)", proxy_url);
+        {
+            let mut proxies = self.proxies.write().await;
+            if let Some(p) = proxies.iter_mut().find(|p| p.url == proxy_url) {
+                p.health_fail_streak = p.health_fail_streak.saturating_add(1);
+                let multiplier = 2u32.pow((p.health_fail_streak - 1).min(3));
+                p.next_health_check = Some(Instant::now() + base_interval * multiplier);
+                if p.is_alive {
+                    p.is_alive = false;
+                    warn!("Proxy DEAD [{}] (failed health check)", proxy_url);
+                }
             }
+        }
+        self.persist_health_of(proxy_url).await;
+    }
+
+    /// Every stored proxy line, as the dashboard shows/edits them.
+    pub async fn get_raw_proxy_text(&self) -> String {
+        let proxies = self.proxies.read().await;
+        if proxies.is_empty() {
+            String::new()
+        } else {
+            proxies.iter().map(|p| p.raw.as_str()).collect::<Vec<_>>().join("\n") + "\n"
         }
     }
 
-    pub async fn get_raw_proxy_text(&self) -> String {
-        let path = resolve_proxy_path(&self.config.proxy_file);
-        fs::read_to_string(&path).await.unwrap_or_default()
-    }
-
-    /// Replace the whole proxy list. The file is written first; the in-memory
-    /// list only changes if the write succeeded, so disk and memory never drift
-    /// apart and a failed save is reported to the caller instead of being lost
-    /// on the next restart.
+    /// Replace the whole proxy list. The database is written first; the
+    /// in-memory list only changes if the write succeeded, so database and
+    /// memory never drift apart and a failed save is reported to the caller
+    /// instead of being lost on the next restart.
     pub async fn update_proxies_from_text(&self, text: &str) -> Result<usize> {
-        let parsed: Vec<ProxyEntry> = text
+        let mut parsed: Vec<(String, ProxyEntry)> = text
             .lines()
-            .filter_map(ProxyEntry::parse)
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                ProxyEntry::parse(trimmed).map(|e| (trimmed.to_string(), e))
+            })
             .collect();
-
-        let path = resolve_proxy_path(&self.config.proxy_file);
-        let mut proxies = self.proxies.write().await;
-        write_proxy_file(&path, text).await?;
 
         // Keep the health state of proxies that are still in the list, so an
         // edit or a delete does not revive every dead proxy.
-        let mut parsed = parsed;
-        for entry in parsed.iter_mut() {
-            if let Some(prev) = proxies
-                .iter()
-                .find(|p| p.host == entry.host && p.port == entry.port)
-            {
-                entry.is_alive = prev.is_alive;
-                entry.fail_count = prev.fail_count;
-                entry.health_fail_streak = prev.health_fail_streak;
-                entry.next_health_check = prev.next_health_check;
+        {
+            let proxies = self.proxies.read().await;
+            for (_, entry) in parsed.iter_mut() {
+                if let Some(prev) = proxies
+                    .iter()
+                    .find(|p| p.host == entry.host && p.port == entry.port)
+                {
+                    entry.is_alive = prev.is_alive;
+                    entry.fail_count = prev.fail_count;
+                    entry.health_fail_streak = prev.health_fail_streak;
+                    entry.next_health_check = prev.next_health_check;
+                }
             }
         }
 
         let count = parsed.len();
-        *proxies = parsed;
+        {
+            let mut db = self.db.lock().await;
+            db.replace_proxies(&parsed)?;
+        }
+        let entries: Vec<ProxyEntry> = parsed.into_iter().map(|(_, e)| e).collect();
+        *self.proxies.write().await = entries;
         info!("Updated proxy list: {} proxies loaded", count);
         Ok(count)
     }
 
-    /// Remove the given lines (as the user wrote them) from the proxy file.
-    /// Each requested line removes one matching line. Returns (removed, total).
+    /// Remove the given lines (as the user wrote them). Each requested line
+    /// removes one matching proxy. Returns (removed, total).
     pub async fn delete_proxy_lines(&self, lines: &[String]) -> Result<(usize, usize)> {
-        let text = self.get_raw_proxy_text().await;
-        let mut pending: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-        let mut kept = String::with_capacity(text.len());
+        let mut pending: Vec<String> = lines
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        let proxies = self.proxies.read().await;
         let mut removed = 0;
-        for line in text.lines() {
-            if let Some(pos) = pending.iter().position(|p| *p == line.trim()) {
+        let mut kept: Vec<(String, ProxyEntry)> = Vec::with_capacity(proxies.len());
+        for entry in proxies.iter() {
+            if let Some(pos) = pending.iter().position(|p| *p == entry.raw.trim()) {
                 pending.swap_remove(pos);
                 removed += 1;
                 continue;
             }
-            kept.push_str(line);
-            kept.push('\n');
+            kept.push((entry.raw.clone(), entry.clone()));
         }
-        let total = self.update_proxies_from_text(&kept).await?;
+        drop(proxies);
+
+        {
+            let mut db = self.db.lock().await;
+            db.replace_proxies(&kept)?;
+        }
+        let total = kept.len();
+        *self.proxies.write().await = kept.into_iter().map(|(_, e)| e).collect();
         Ok((removed, total))
     }
 
-    /// Replace one line of the proxy file with another. Fails when `old` is
-    /// not in the file, `new` does not parse, or `new` points at a host:port
-    /// another line already uses.
+    /// Replace one stored line with another. Fails when `old` is not in the
+    /// list, `new` does not parse, or `new` points at a host:port another
+    /// proxy already uses. Health state is kept when host:port is unchanged.
     pub async fn edit_proxy_line(&self, old: &str, new: &str) -> Result<usize> {
         let old = old.trim();
         let new = new.trim();
-        let new_entry = ProxyEntry::parse(new).ok_or_else(|| anyhow!("invalid proxy format"))?;
+        let mut new_entry = ProxyEntry::parse(new).ok_or_else(|| anyhow!("invalid proxy format"))?;
 
-        let text = self.get_raw_proxy_text().await;
-        let mut found = false;
-        let mut out = String::with_capacity(text.len() + new.len());
-        for line in text.lines() {
-            if !found && line.trim() == old {
-                found = true;
-                out.push_str(new);
-            } else {
-                if let Some(other) = ProxyEntry::parse(line) {
-                    if other.host == new_entry.host && other.port == new_entry.port {
-                        return Err(anyhow!("{}:{} is already in the list", other.host, other.port));
-                    }
-                }
-                out.push_str(line);
-            }
-            out.push('\n');
-        }
-        if !found {
+        let mut proxies = self.proxies.write().await;
+        let Some(pos) = proxies.iter().position(|p| p.raw.trim() == old) else {
             return Err(anyhow!(
-                "proxy not found in the list; proxies.txt may have changed — reload the page and try again"
+                "proxy not found in the list; the list may have changed \u{2014} reload the page and try again"
+            ));
+        };
+        if proxies
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i != pos && p.host == new_entry.host && p.port == new_entry.port)
+        {
+            return Err(anyhow!(
+                "{}:{} is already in the list",
+                new_entry.host,
+                new_entry.port
             ));
         }
-        self.update_proxies_from_text(&out).await
+
+        let prev = &proxies[pos];
+        if prev.host == new_entry.host && prev.port == new_entry.port {
+            new_entry.is_alive = prev.is_alive;
+            new_entry.fail_count = prev.fail_count;
+            new_entry.health_fail_streak = prev.health_fail_streak;
+            new_entry.next_health_check = prev.next_health_check;
+        }
+
+        let mut items: Vec<(String, ProxyEntry)> =
+            proxies.iter().map(|p| (p.raw.clone(), p.clone())).collect();
+        items[pos] = (new.to_string(), new_entry.clone());
+        {
+            let mut db = self.db.lock().await;
+            db.replace_proxies(&items)?;
+        }
+        proxies[pos] = new_entry;
+        Ok(proxies.len())
     }
 
     pub async fn append_proxies_from_text(&self, text: &str) -> Result<(usize, usize)> {
-        let path = resolve_proxy_path(&self.config.proxy_file);
         let mut proxies = self.proxies.write().await;
-        let mut existing_text = fs::read_to_string(&path).await.unwrap_or_default();
-
-        let mut new_entries: Vec<ProxyEntry> = Vec::new();
-        let mut to_append = String::new();
+        let mut new_items: Vec<(String, ProxyEntry)> = Vec::new();
 
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(entry) = ProxyEntry::parse(trimmed) {
                 let exists = proxies
                     .iter()
-                    .chain(new_entries.iter())
-                    .any(|existing| existing.host == entry.host && existing.port == entry.port);
+                    .any(|e| e.host == entry.host && e.port == entry.port)
+                    || new_items
+                        .iter()
+                        .any(|(_, e)| e.host == entry.host && e.port == entry.port);
                 if !exists {
-                    to_append.push_str(trimmed);
-                    to_append.push('\n');
-                    new_entries.push(entry);
+                    new_items.push((trimmed.to_string(), entry));
                 }
             }
         }
 
-        let added_count = new_entries.len();
+        let added_count = new_items.len();
         if added_count > 0 {
-            if !existing_text.is_empty() && !existing_text.ends_with('\n') {
-                existing_text.push('\n');
+            {
+                let mut db = self.db.lock().await;
+                db.insert_new_proxies(&new_items)?;
             }
-            existing_text.push_str(&to_append);
-            write_proxy_file(&path, &existing_text).await?;
-            proxies.extend(new_entries);
+            proxies.extend(new_items.into_iter().map(|(_, e)| e));
         }
 
         let total = proxies.len();
@@ -375,7 +454,7 @@ impl ProxyManager {
         Ok((added_count, total))
     }
 
-    /// Test proxies given in `proxies.txt` format, one per line, the same way
+    /// Test proxies in proxy-list format, one per line, the same way
     /// the health check does (a request to `HEALTH_CHECK_URL` through each
     /// proxy). Proxies already in the list get their alive/dead state updated
     /// from the result; new ones are only tested, never added.
@@ -625,13 +704,11 @@ async fn check_proxy_health(
     (proxy, alive)
 }
 
-/// Resolve `PROXY_FILE` to the actual file to read and write.
-///
-/// `PROXY_FILE` is meant to point at a file. If it points at a directory (this
-/// happens when Docker bind-mounts a host path that did not exist: Docker
-/// creates a directory in its place), fall back to `<dir>/proxies.txt` so
-/// reads and writes still go to one well-defined file, and say so loudly.
-fn resolve_proxy_path(path: &str) -> PathBuf {
+/// Resolve `PROXY_FILE` to a legacy file path (one-time import only). If it
+/// points at a directory (this happens when Docker bind-mounts a host path
+/// that did not exist: Docker creates a directory in its place), fall back
+/// to `<dir>/proxies.txt`.
+fn resolve_proxy_path(path: &str) -> std::path::PathBuf {
     let p = Path::new(path);
     if p.is_dir() {
         p.join("proxies.txt")
@@ -640,105 +717,71 @@ fn resolve_proxy_path(path: &str) -> PathBuf {
     }
 }
 
-/// Write the proxy file atomically (temp file + rename) so a crash mid-write
-/// never leaves a truncated list. If rename is not possible (e.g. the file
-/// itself is a single-file bind mount), fall back to an in-place write.
-async fn write_proxy_file(path: &Path, content: &str) -> Result<()> {
-    write_text_file(path, content).await
-}
+/// One-time import of a legacy `proxies.txt` list and `settings.json` into
+/// an empty database, so upgrading keeps the existing proxies and rotation
+/// mode. Candidate list files, in order: the configured `PROXY_FILE`, the
+/// folder the database lives in, then `data/proxies.txt`. The first file
+/// with at least one valid proxy wins. After this runs the database is the
+/// only store; the legacy files are never read or written again.
+fn import_legacy_files(db: &mut Db, config: &Config) {
+    let db_dir = Path::new(&config.database_path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.to_path_buf());
 
-/// `settings.json`, kept in the same folder as the proxy file (with Docker,
-/// the mounted `data/` folder), for choices made in the dashboard.
-fn settings_path(proxy_file: &str) -> PathBuf {
-    resolve_proxy_path(proxy_file).with_file_name("settings.json")
-}
+    let mut candidates: Vec<std::path::PathBuf> = vec![resolve_proxy_path(&config.proxy_file)];
+    if let Some(dir) = &db_dir {
+        candidates.push(dir.join("proxies.txt"));
+    }
+    candidates.push(Path::new("data/proxies.txt").to_path_buf());
+    candidates.push(Path::new("proxies.txt").to_path_buf());
+    candidates.dedup();
 
-async fn load_saved_mode(path: &Path) -> Option<RotationMode> {
-    let text = fs::read_to_string(path).await.ok()?;
-    let json: serde_json::Value = match serde_json::from_str(&text) {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("Ignoring unreadable settings file '{}': {}", path.display(), e);
-            return None;
+    for candidate in &candidates {
+        let Ok(text) = std::fs::read_to_string(candidate) else {
+            continue;
+        };
+        let items: Vec<(String, ProxyEntry)> = text
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                ProxyEntry::parse(trimmed).map(|e| (trimmed.to_string(), e))
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
         }
-    };
-    json.get("rotation_mode")
-        .and_then(|v| v.as_str())
-        .and_then(RotationMode::parse)
-}
+        match db.replace_proxies(&items) {
+            Ok(()) => info!(
+                "Imported {} proxies from legacy file '{}'",
+                items.len(),
+                candidate.display()
+            ),
+            Err(e) => warn!("Cannot import proxies from '{}': {}", candidate.display(), e),
+        }
 
-async fn write_text_file(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).await.with_context(|| {
-            format!("cannot create directory '{}'", parent.display())
-        })?;
-    }
-
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-
-    let atomic = async {
-        fs::write(&tmp, content).await?;
-        fs::rename(&tmp, path).await
-    }
-    .await;
-
-    if let Err(e) = atomic {
-        let _ = fs::remove_file(&tmp).await;
-        warn!(
-            "Atomic write of '{}' failed ({}), writing in place",
-            path.display(),
-            e
-        );
-        fs::write(path, content).await.map_err(|e| {
-            error!("Failed to write '{}': {}", path.display(), e);
-            anyhow!("cannot write '{}': {}", path.display(), e)
-        })?;
-    }
-    Ok(())
-}
-
-async fn load_proxies(path: &str) -> Result<Vec<ProxyEntry>> {
-    if Path::new(path).is_dir() {
-        warn!(
-            "PROXY_FILE '{}' is a directory, not a file; using '{}/proxies.txt'. \
-             Point PROXY_FILE at a file (with Docker, mount a directory such as ./data \
-             and set PROXY_FILE=data/proxies.txt).",
-            path, path
-        );
-    }
-    let file = resolve_proxy_path(path);
-
-    let content = match fs::read_to_string(&file).await {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let example = concat!(
-                "# One proxy per line, e.g.:\n",
-                "# http://1.2.3.4:8080\n",
-                "# socks5://user:password@5.6.7.8:1080\n",
-            );
-            match write_proxy_file(&file, example).await {
-                Ok(()) => info!("Created example proxies file at '{}'", file.display()),
-                Err(e) => warn!("Could not create proxies file at '{}': {}", file.display(), e),
+        // Rotation mode saved by the old dashboard sits next to that file.
+        let settings = candidate.with_file_name("settings.json");
+        if let Ok(text) = std::fs::read_to_string(&settings) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(mode) = v
+                    .get("rotation_mode")
+                    .and_then(|x| x.as_str())
+                    .and_then(RotationMode::parse)
+                {
+                    if db.set_setting("rotation_mode", mode.as_str()).is_ok() {
+                        info!(
+                            "Imported rotation mode '{}' from legacy '{}'",
+                            mode.as_str(),
+                            settings.display()
+                        );
+                    }
+                }
             }
-            return Ok(vec![]);
         }
-        Err(e) => {
-            return Err(anyhow!("cannot read proxies file '{}': {}", file.display(), e));
-        }
-    };
-
-    let proxies: Vec<ProxyEntry> = content
-        .lines()
-        .filter_map(ProxyEntry::parse)
-        .collect();
-
-    if proxies.is_empty() {
-        warn!("No valid proxies found in '{}'", path);
+        return;
     }
-
-    Ok(proxies)
+    info!("No legacy proxies.txt found to import; starting with an empty list");
 }
 
 /// The scheme names a proxy line may use.

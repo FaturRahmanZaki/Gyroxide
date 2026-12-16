@@ -66,7 +66,7 @@ export const api = {
   setMode: (mode: Mode) => call<{ mode: Mode }>('POST', '/api/settings', { mode }),
 };
 
-/** Proxy lines in a proxies.txt-style text (no blanks, no comments). */
+/** Proxy lines in a proxy-list text (no blanks, no comments). */
 export function proxyLines(text: string): string[] {
   return text
     .split(/\r?\n/)

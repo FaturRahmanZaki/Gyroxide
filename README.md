@@ -28,6 +28,7 @@ Gyroxide/
 │   ├── config.rs         # Environment configuration parser
 │   ├── proxy_manager.rs  # Rotation logic, health-check, & proxy list manager
 │   ├── handler.rs        # HTTP reverse forwarding & CONNECT tunneling
+│   ├── db.rs             # SQLite storage (proxies, health state, settings)
 │   ├── metrics.rs        # Prometheus exporter, dashboard login & JSON API
 │   ├── web.rs            # Serves the built dashboard (embedded into the binary)
 │   └── logger.rs         # Tracing subscriber & daily rolling file logger
@@ -39,8 +40,8 @@ Gyroxide/
 ├── docker-compose.yml    # Docker service definitions
 ├── grafana/
 │   └── gyroxide-dashboard.json # Ready-to-import Grafana dashboard template
-├── proxies.txt           # Upstream proxy list (native run)
-├── data/proxies.txt      # Upstream proxy list (Docker Compose, mounted at /app/data)
+├── data/gyroxide.db      # SQLite database: proxies + settings (native & Docker)
+├── data/proxies.txt      # Legacy list, imported once on first start (optional)
 ├── .env                  # Environment configuration
 ├── .env.example          # Environment template
 └── Cargo.toml            # Rust manifest and dependencies
@@ -48,14 +49,17 @@ Gyroxide/
 
 ---
 
-## Proxy List Format (`proxies.txt`)
+## Proxy List Format
 
-> **Docker Compose:** the list lives in `./data/proxies.txt` on the host. Compose mounts the
-> `./data` *directory* (not the file) and sets `PROXY_FILE=data/proxies.txt`, so replacing or
-> recreating the file on the host is picked up correctly. If the file is missing, Gyroxide creates
-> an example one on first start.
+> **Storage:** the list lives in the SQLite database (`DATABASE_PATH`, default
+> `data/gyroxide.db`; with Docker Compose that is `./data/gyroxide.db` on the host). Manage it
+> from the dashboard (*Proxy list* page) — there is no `proxies.txt` to edit by hand any more.
+> On the very first start with an empty database, a legacy `proxies.txt` (and the rotation
+> mode from `settings.json`) is imported once if found next to the database or at
+> `PROXY_FILE`; after that the files are ignored, and an intentionally emptied list stays empty.
 
 Place one proxy per line. Lines starting with `#` or empty lines are ignored automatically.
+The dashboard accepts the same formats when you add or bulk-upload proxies.
 
 ```text
 # Standard provider format:
@@ -96,8 +100,8 @@ PORT=8080
 # Metrics exporter & Web Dashboard port
 METRICS_PORT=49152
 
-# Upstream proxy file path
-PROXY_FILE=proxies.txt
+# SQLite database path (proxies + dashboard settings)
+DATABASE_PATH=data/gyroxide.db
 
 # Log file path
 LOG_FILE=logs/proxy.log
@@ -120,7 +124,7 @@ MAX_FAILURES=3
 BLOCK_PRIVATE_IPS=true
 
 # Starting rotation mode: round_robin or fallback
-# (a mode picked in the dashboard is saved to settings.json and wins over this)
+# (a mode picked in the dashboard is saved to the database and wins over this)
 ROTATION_MODE=round_robin
 
 # Fallback mode: how long (ms) a proxy gets to connect/handshake
@@ -130,12 +134,12 @@ FALLBACK_TIMEOUT_MS=1000
 
 ### Rotation Modes
 
-Pick the mode in the dashboard (**Rotation mode** bar above the proxy list). It applies immediately, no restart needed, and is saved to `settings.json` next to the proxy file (`./data/settings.json` with Docker Compose).
+Pick the mode in the dashboard (**Rotation mode** bar above the proxy list). It applies immediately, no restart needed, and is saved to the SQLite database (`./data/gyroxide.db` with Docker Compose).
 
 | Mode | How a request picks its proxy |
 |------|-------------------------------|
 | **Round robin** (default) | Each request takes the next alive proxy in turn. A failed attempt retries on the next proxy, each with the full `REQUEST_TIMEOUT_SECS`. |
-| **Fallback** | Each request starts at the **first alive proxy in list order**. If that proxy does not connect/handshake within `FALLBACK_TIMEOUT_MS` (default 1 s), the request moves on to the next proxy in the list. Order `proxies.txt` by priority. |
+| **Fallback** | Each request starts at the **first alive proxy in list order**. If that proxy does not connect/handshake within `FALLBACK_TIMEOUT_MS` (default 1 s), the request moves on to the next proxy in the list. Order the proxy list by priority (the dashboard shows the stored order). |
 
 The fallback timeout covers reaching the proxy and its handshake (TCP connect, the HTTP `CONNECT` reply, SOCKS5 negotiation), not the whole request, so a slow target site behind a healthy proxy is not mistaken for a dead proxy. For HTTPS traffic (tunnelled with `CONNECT`) that includes the proxy's answer; for plain-HTTP forwarding through an HTTP proxy it covers the TCP connect to the proxy. Proxies that keep failing are marked dead as usual and skipped.
 
@@ -161,7 +165,7 @@ The dashboard is an [Astro](https://astro.build) site in `web/`. Its build outpu
 **Page 2 — Proxy list (`/admin/proxies`)**
 - Table with search, protocol/status filters, pagination and page size.
 - **CRUD**: *Add* one proxy, *Edit* (pencil icon) a line in place, *Delete* one or a selection. Edits and deletes keep the alive/dead state of the other proxies.
-- **Bulk upload**: paste or pick a `.txt` file. *Append* adds new proxies (host:port already listed is skipped); *Replace whole list* opens the current `proxies.txt` for editing and saves it as-is. *Test this list* checks the pasted proxies first, and *Keep passed only* drops the failures before saving.
+- **Bulk upload**: paste or pick a `.txt` file. *Append* adds new proxies (host:port already listed is skipped); *Replace whole list* opens the current list for editing and saves it (blank lines and `#` comments are dropped). *Test this list* checks the pasted proxies first, and *Keep passed only* drops the failures before saving.
 - **Testing**: ⚡ on a row tests one proxy; *Test all* tests the whole list (batches of 10, 5 at a time, with progress and *Cancel*); a selection can be tested too. Results show latency and exit IP, or the error. A proxy that does not answer within `TEST_TIMEOUT_SECS` (default 5 s) fails, and its alive/dead status is updated.
 - **Rotation mode** switch (see [Rotation Modes](#rotation-modes)).
 - Selection actions: copy, export to `.txt`, delete.
@@ -178,7 +182,7 @@ The dashboard uses these endpoints; with auth enabled they need the session cook
 
 | Method & path | Body | Does |
 |---|---|---|
-| `GET /api/state` | — | Stats, settings, proxy rows, raw `proxies.txt` |
+| `GET /api/state` | — | Stats, settings, proxy rows, raw list text |
 | `POST /api/proxies` | `{"text": "...", "mode": "append"\|"replace"}` (form `proxies=&mode=` or plain text also accepted) | Append (deduplicated) or replace the list |
 | `PUT /api/proxies` | `{"old": "<line>", "new": "<line>"}` | Edit one line |
 | `DELETE /api/proxies` | `{"lines": ["<line>", ...]}` | Delete lines |
@@ -280,13 +284,17 @@ Without the `npm run build` step the binary still builds, but `/admin` answers "
 
 The Docker image builds the dashboard itself (Node stage), no local Node needed.
 
-Put your proxy list in `./data/proxies.txt`:
+The database is created on first start at `./data/gyroxide.db`. Add proxies from the dashboard
+(*Proxy list* page). To seed it from an old `proxies.txt`, put the file in `./data/` before
+the first start — it is imported once, then ignored:
 ```bash
-mkdir -p data && cp proxies.txt data/proxies.txt   # or create it from scratch
+mkdir -p data && cp proxies.txt data/proxies.txt   # one-time seed only
 ```
 
-> **Upgrading from the old single-file mount** (`./proxies.txt:/app/proxies.txt`): if `./proxies.txt`
-> on the host turned into a directory, move the real list out of it, then recreate the container:
+> **Upgrading from the file-based version:** put your old list at `./data/proxies.txt` (and keep
+> `data/settings.json` if you had one) before starting the new version; both are imported once
+> into `./data/gyroxide.db` and can be deleted afterwards. If `./proxies.txt` on the host turned
+> into a directory, move the real list out of it first:
 > ```bash
 > mkdir -p data
 > if [ -d proxies.txt ]; then cp proxies.txt/proxies.txt data/proxies.txt; else cp proxies.txt data/proxies.txt; fi

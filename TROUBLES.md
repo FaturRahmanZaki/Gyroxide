@@ -21,6 +21,8 @@ Status per 2026-12-11. Dashboard baru (Astro, `web/`) + JSON API (`src/metrics.r
 
 ## Masalah yang udah diketahui
 
+- [x] **Full SQLite** (2026-12-15) — proxies, health state, dan mode rotasi sekarang disimpan di `data/gyroxide.db` (`DATABASE_PATH`); `proxies.txt`/`settings.json` tidak ditulis lagi. File lama diimpor sekali saat start pertama dengan DB kosong (marker `legacy_import_done`), termasuk `rotation_mode` dari `settings.json`. Yang masih perlu dicek manual: klik-klik dialog dashboard tetap jalan (tambah/ubah/hapus/tes/bulk) setelah migrasi ini.
+
 - [ ] **Perubahan API yang nggak kompatibel lagi.** `POST /api/proxies` sekarang balikin JSON (dulu HTML). `POST /admin`, `/admin/test`, `/admin/settings` udah dihapus. Cek apakah ada script/bot yang masih manggil endpoint lama.
 - [ ] **Grafana nolak di-embed** kalau `GF_SECURITY_ALLOW_EMBEDDING` belum `true`. Selain itu, cookie login Grafana di iframe bisa keblok sebagai third-party cookie kalau beda origin. Opsinya: anonymous viewer, reverse proxy Grafana di origin yang sama, atau cukup pakai tombol "Buka di Grafana".
 - [x] **Parser proxy terlalu longgar** — `ProxyEntry::parse` sekarang wajib port eksplisit (> 0) dan host valid (IP, `localhost`, atau domain). Baris kayak `bad line` / `1.2.3.4` (tanpa port) ditolak. Dites di `mod tests` dalam `src/proxy_manager.rs`.

@@ -22,7 +22,7 @@ services:
       - .env
     environment:
       - RUST_LOG=info
-      - PROXY_FILE=data/proxies.txt
+      - DATABASE_PATH=data/gyroxide.db
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:49152/metrics"]
       interval: 30s

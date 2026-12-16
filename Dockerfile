@@ -41,9 +41,9 @@ RUN apt-get update && apt-get install -y \
 
 COPY --from=builder /app/target/release/gyroxide /app/gyroxide
 
-RUN mkdir -p /app/logs
+RUN mkdir -p /app/logs /app/data
 
-VOLUME ["/app/logs"]
+VOLUME ["/app/logs", "/app/data"]
 
 EXPOSE 8080 49152
 

@@ -7,6 +7,7 @@ use tokio::net::TcpListener;
 use tracing::info;
 
 mod config;
+mod db;
 mod handler;
 mod logger;
 mod metrics;
@@ -20,7 +21,7 @@ async fn main() -> Result<()> {
     logger::setup_logger(&config.log_file)?;
 
     let proxy_manager = Arc::new(
-        proxy_manager::ProxyManager::new(&config.proxy_file, config.clone()).await?,
+        proxy_manager::ProxyManager::new(config.clone()).await?,
     );
 
     let metrics = Arc::new(metrics::Metrics::new()?);

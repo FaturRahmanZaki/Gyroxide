@@ -363,7 +363,7 @@ async fn handle_api(
                     "healthCheckIntervalSecs": config.health_check_interval_secs,
                     "grafanaUrl": config.grafana_url,
                     "authEnabled": config.auth_username.is_some() && config.auth_password.is_some(),
-                    "proxies": proxy_rows(&entries, &raw_text),
+                    "proxies": proxy_rows(&entries),
                     "rawText": raw_text,
                 }),
             )
@@ -469,36 +469,15 @@ async fn handle_api(
     }
 }
 
-/// One row per proxy, matched back to the raw line it came from so edit,
-/// copy and delete work on the exact text the user wrote.
-fn proxy_rows(entries: &[ProxyEntry], proxies_txt: &str) -> Vec<serde_json::Value> {
-    let lines: Vec<&str> = proxies_txt
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    let mut used = vec![false; lines.len()];
-
+/// One row per proxy. `raw` is the line exactly as the user wrote it, so
+/// edit, copy and delete work on that text.
+fn proxy_rows(entries: &[ProxyEntry]) -> Vec<serde_json::Value> {
     entries
         .iter()
         .map(|entry| {
-            let host_port = format!("{}:{}", entry.host, entry.port);
-            let mut raw = host_port.clone();
-            for (idx, line) in lines.iter().enumerate() {
-                if used[idx] {
-                    continue;
-                }
-                if let Some(parsed) = ProxyEntry::parse(line) {
-                    if parsed.host == entry.host && parsed.port == entry.port {
-                        used[idx] = true;
-                        raw = (*line).to_string();
-                        break;
-                    }
-                }
-            }
             serde_json::json!({
-                "address": host_port,
-                "raw": raw,
+                "address": format!("{}:{}", entry.host, entry.port),
+                "raw": entry.raw,
                 "protocol": match entry.proxy_type {
                     ProxyType::Http => "http",
                     ProxyType::Socks5 => "socks5",

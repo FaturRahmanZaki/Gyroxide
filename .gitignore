@@ -10,6 +10,11 @@ proxies.txt
 data/
 settings.json
 
+# SQLite database (proxies + settings) + WAL side files
+*.db
+*.db-wal
+*.db-shm
+
 # Log files & directories
 logs/
 *.log

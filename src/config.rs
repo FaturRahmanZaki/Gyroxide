@@ -42,6 +42,8 @@ pub struct Config {
     pub port: u16,
     pub metrics_port: u16,
     pub proxy_file: String,
+    /// SQLite database file: the single store for proxies and dashboard settings.
+    pub database_path: String,
     pub log_file: String,
     pub health_check_interval_secs: u64,
     pub health_check_url: String,
@@ -76,6 +78,14 @@ impl Config {
 
         let proxy_file = env::var("PROXY_FILE")
             .unwrap_or_else(|_| "proxies.txt".to_string());
+
+        // `DATABASE_PATH` wins; `PROXY_FILE` is still read as a fallback so
+        // an old .env keeps pointing at the legacy import file. The actual
+        // database path defaults to `data/gyroxide.db`.
+        let database_path = env::var("DATABASE_PATH")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "data/gyroxide.db".to_string());
 
         let log_file = env::var("LOG_FILE")
             .unwrap_or_else(|_| "logs/proxy.log".to_string());
@@ -145,6 +155,7 @@ impl Config {
             port,
             metrics_port,
             proxy_file,
+            database_path,
             log_file,
             health_check_interval_secs,
             health_check_url,
